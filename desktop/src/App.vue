@@ -26,12 +26,7 @@ type SyncSummary =
   | { kind: "noop"; seq: number; contentHash: string }
   | { kind: "pushed"; seq: number; contentHash: string; fileCount: number }
   | { kind: "pulled"; seq: number; contentHash: string; filesWritten: number }
-  | {
-      kind: "conflict";
-      serverSeq: number;
-      serverContentHash: string;
-      localContentHash: string;
-    };
+  | { kind: "conflict"; serverSeq: number; serverContentHash: string; localContentHash: string };
 
 const serverUrl = ref("");
 const status = ref("Checking...");
@@ -41,12 +36,24 @@ const pairCode = ref("");
 const busy = ref(false);
 const error = ref("");
 
+const search = ref("");
+const filter = ref("all");
+const tagFilter = ref("");
+const viewMode = ref("grid");
+const selected = ref<string | null>(null);
+
 const saveGame = ref("");
 const saveSlot = ref(0);
 const saveRoots = ref<RootInfo[] | null>(null);
 const saveVersions = ref<SaveVersion[]>([]);
 const syncResult = ref<SyncSummary | null>(null);
 const syncMessage = ref("");
+
+const gameDetailOpen = ref(false);
+const userSettingsOpen = ref(false);
+const downloadsOpen = ref(false);
+
+const tags = ref<string[]>([]);
 
 async function refresh() {
   busy.value = true;
@@ -62,6 +69,7 @@ async function refresh() {
         saveVersions.value = [];
         syncResult.value = null;
       }
+      tags.value = [];
     } else {
       library.value = [];
       saveGame.value = "";
@@ -86,10 +94,7 @@ async function startPair() {
   busy.value = true;
   error.value = "";
   try {
-    const r = await invoke<PairingInitiate>("pair_initiate", {
-      name: "desktop",
-      platform: "linux",
-    });
+    const r = await invoke<PairingInitiate>("pair_initiate", { name: "desktop", platform: "linux" });
     pairCode.value = r.code;
   } catch (e) {
     error.value = String(e);
@@ -118,6 +123,30 @@ async function signOut() {
   await refresh();
 }
 
+const filtered = () => {
+  let list = library.value;
+  if (filter.value === "installed") list = list.filter((g) => g.installedVersionId);
+  if (filter.value === "favorites") list = list.filter(() => false); // no fav data
+  if (search.value) list = list.filter((g) => g.name.toLowerCase().includes(search.value.toLowerCase()));
+  if (tagFilter.value) list = list.filter(() => false);
+  return list;
+};
+
+function initials(name: string) {
+  return name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+}
+function playGame(name: string) {
+  // eslint-disable-next-line no-alert
+  alert("play " + name);
+}
+
+function selectGame(id: string) {
+  selected.value = id;
+  gameDetailOpen.value = true;
+}
+
+const selectedGame = () => library.value.find((g) => g.id === selected.value);
+
 async function inspectSaves() {
   if (!saveGame.value) return;
   busy.value = true;
@@ -137,12 +166,8 @@ async function inspectSaves() {
 }
 
 async function loadVersions() {
-  // A slot that was never synced answers 404; that is an empty history, not an error.
   try {
-    saveVersions.value = await invoke<SaveVersion[]>("save_versions", {
-      gameId: saveGame.value,
-      slot: saveSlot.value,
-    });
+    saveVersions.value = await invoke<SaveVersion[]>("save_versions", { gameId: saveGame.value, slot: saveSlot.value });
   } catch {
     saveVersions.value = [];
   }
@@ -153,10 +178,7 @@ async function syncNow() {
   error.value = "";
   syncMessage.value = "Syncing...";
   try {
-    syncResult.value = await invoke<SyncSummary>("save_sync_now", {
-      gameId: saveGame.value,
-      slot: saveSlot.value,
-    });
+    syncResult.value = await invoke<SyncSummary>("save_sync_now", { gameId: saveGame.value, slot: saveSlot.value });
     syncMessage.value = "";
     await loadVersions();
   } catch (e) {
@@ -165,97 +187,6 @@ async function syncNow() {
   } finally {
     busy.value = false;
   }
-}
-
-async function takeServer() {
-  busy.value = true;
-  error.value = "";
-  try {
-    syncResult.value = await invoke<SyncSummary>("save_take_server", {
-      gameId: saveGame.value,
-      slot: saveSlot.value,
-    });
-    await loadVersions();
-  } catch (e) {
-    error.value = String(e);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function takeLocal() {
-  busy.value = true;
-  error.value = "";
-  try {
-    syncResult.value = await invoke<SyncSummary>("save_take_local", {
-      gameId: saveGame.value,
-      slot: saveSlot.value,
-    });
-    await loadVersions();
-  } catch (e) {
-    error.value = String(e);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function restoreVersion(v: SaveVersion) {
-  busy.value = true;
-  error.value = "";
-  try {
-    await invoke("save_restore", {
-      gameId: saveGame.value,
-      slot: saveSlot.value,
-      versionId: v.id,
-    });
-    await loadVersions();
-    await takeServer();
-  } catch (e) {
-    error.value = String(e);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function togglePin(v: SaveVersion) {
-  busy.value = true;
-  error.value = "";
-  try {
-    await invoke("save_pin", {
-      gameId: saveGame.value,
-      slot: saveSlot.value,
-      versionId: v.id,
-      pinned: !v.pinned,
-    });
-    await loadVersions();
-  } catch (e) {
-    error.value = String(e);
-  } finally {
-    busy.value = false;
-  }
-}
-
-async function deleteVersion(v: SaveVersion) {
-  busy.value = true;
-  error.value = "";
-  try {
-    await invoke("save_delete_version", {
-      gameId: saveGame.value,
-      slot: saveSlot.value,
-      versionId: v.id,
-    });
-    await loadVersions();
-  } catch (e) {
-    error.value = String(e);
-  } finally {
-    busy.value = false;
-  }
-}
-
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MiB`;
 }
 
 onMounted(async () => {
@@ -266,165 +197,293 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main class="mx-auto max-w-2xl p-6 font-sans text-neutral-100">
-    <h1 class="mb-4 text-2xl font-semibold">GameDepot</h1>
-
-    <section class="mb-6 flex flex-wrap items-center gap-2">
-      <input
-        v-model="serverUrl"
-        placeholder="https://your-server"
-        class="flex-1 rounded border border-neutral-700 bg-neutral-900 px-3 py-2"
-      />
-      <button class="rounded bg-neutral-100 px-4 py-2 font-medium text-neutral-900" @click="saveServer">
-        Save
-      </button>
-      <button class="rounded border border-neutral-700 px-4 py-2" :disabled="busy" @click="refresh">
-        Refresh
-      </button>
-      <button v-if="me" class="rounded border border-neutral-700 px-4 py-2" @click="signOut">
-        Sign out
-      </button>
-    </section>
-
-    <p class="mb-2 text-sm text-neutral-400">{{ status }}</p>
-    <p v-if="error" class="mb-4 rounded bg-red-900/40 px-3 py-2 text-sm text-red-200">
-      {{ error }}
-    </p>
-
-    <section v-if="!me" class="mb-6">
-      <h2 class="mb-2 text-lg font-medium">Pair this device</h2>
-      <div class="flex items-center gap-2">
-        <button class="rounded bg-indigo-600 px-4 py-2 font-medium" :disabled="busy" @click="startPair">
-          Get pairing code
-        </button>
-        <button
-          v-if="pairCode"
-          class="rounded border border-neutral-700 px-4 py-2"
-          :disabled="busy"
-          @click="finishPair"
-        >
-          I approved <span class="ml-1 font-mono">{{ pairCode }}</span>
+  <div class="app">
+    <header class="topbar">
+      <div class="logo">Game<span>Depot</span></div>
+      <nav class="topnav"><button class="active">Library</button></nav>
+      <div class="search">
+        <input type="search" v-model="search" placeholder="Search library" aria-label="Search library" />
+      </div>
+      <div class="user-menu">
+        <button class="user-trigger" @click="userSettingsOpen = true">
+          <div class="avatar">GD</div>
+          <span>{{ me ? me.username : 'guest' }}</span>
         </button>
       </div>
-      <p class="mt-2 text-sm text-neutral-400">
-        Enter the code in the server dashboard, then press "I approved".
-      </p>
-    </section>
+    </header>
 
-    <section v-if="me">
-      <h2 class="mb-2 text-lg font-medium">Library</h2>
-      <ul class="space-y-2">
-        <li v-for="g in library" :key="g.id" class="rounded border border-neutral-800 px-3 py-2">
-          {{ g.name }}
-          <span v-if="g.installedVersionId" class="ml-2 text-xs text-emerald-400">installed</span>
-        </li>
-        <li v-if="library.length === 0" class="text-sm text-neutral-500">No games yet.</li>
-      </ul>
-    </section>
-
-    <section v-if="me && library.length" class="mt-6">
-      <h2 class="mb-2 text-lg font-medium">Cloud saves</h2>
-      <div class="mb-3 flex flex-wrap items-center gap-2">
-        <select v-model="saveGame" class="rounded border border-neutral-700 bg-neutral-900 px-3 py-2">
-          <option value="" disabled>Select a game</option>
-          <option v-for="g in library" :key="g.id" :value="g.id">{{ g.name }}</option>
-        </select>
-        <input
-          v-model.number="saveSlot"
-          type="number"
-          min="0"
-          class="w-20 rounded border border-neutral-700 bg-neutral-900 px-3 py-2"
-          title="Slot"
-        />
-        <button
-          class="rounded border border-neutral-700 px-4 py-2"
-          :disabled="busy || !saveGame"
-          @click="inspectSaves"
-        >
-          Inspect
-        </button>
-        <button
-          class="rounded bg-indigo-600 px-4 py-2 font-medium"
-          :disabled="busy || !saveGame"
-          @click="syncNow"
-        >
-          Sync
-        </button>
-      </div>
-
-      <p v-if="syncMessage" class="mb-2 text-sm text-neutral-400">{{ syncMessage }}</p>
-
-      <div v-if="syncResult" class="mb-3 rounded border border-neutral-800 px-3 py-2 text-sm">
-        <template v-if="syncResult.kind === 'pushed'">
-          Pushed {{ syncResult.fileCount }} file(s) as v{{ syncResult.seq }}.
-        </template>
-        <template v-else-if="syncResult.kind === 'pulled'">
-          Pulled v{{ syncResult.seq }}, wrote {{ syncResult.filesWritten }} file(s).
-        </template>
-        <template v-else-if="syncResult.kind === 'noop'">
-          Up to date at v{{ syncResult.seq }}.
-        </template>
-        <template v-else-if="syncResult.kind === 'conflict'">
-          <div class="mb-2 text-amber-300">
-            Both sides changed since the last sync (server v{{ syncResult.serverSeq }}).
+    <div class="view">
+      <div class="body">
+        <main class="main">
+          <div class="collections-bar">
+            <button class="coll-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">All games <span class="count">{{ library.length }}</span></button>
+            <button class="coll-btn" :class="{ active: filter === 'installed' }" @click="filter = 'installed'">Installed <span class="count">{{ library.filter(g => g.installedVersionId).length }}</span></button>
+            <button class="coll-btn" :class="{ active: viewMode === 'grid' }" @click="viewMode = 'grid'">Grid</button>
+            <button class="coll-btn" :class="{ active: viewMode === 'list' }" @click="viewMode = 'list'">List</button>
           </div>
-          <div class="flex gap-2">
-            <button class="rounded bg-neutral-100 px-3 py-1 text-neutral-900" :disabled="busy" @click="takeServer">
-              Use server
-            </button>
-            <button class="rounded border border-neutral-700 px-3 py-1" :disabled="busy" @click="takeLocal">
-              Keep mine
-            </button>
+
+          <div class="toolbar">
+            <h2>Library</h2>
+            <div class="spacer"></div>
+            <button class="btn-ghost" @click="downloadsOpen = true">Downloads</button>
           </div>
-        </template>
+
+          <div v-if="error" class="empty" style="color:#e07070">{{ error }}</div>
+
+          <div v-if="viewMode === 'grid'" class="grid">
+            <article v-for="g in filtered()" :key="g.id" class="card" @click="selectGame(g.id)">
+              <div class="cover" :style="{ background: '#2a475e' }">
+                <span class="badge">{{ g.installedVersionId ? 'Installed' : 'Not installed' }}</span>
+                <img v-if="g.coverUrl" :src="g.coverUrl" alt="" style="width:100%;height:100%;object-fit:cover;position:absolute;inset:0" />
+                <span v-else style="font-weight:700">{{ initials(g.name) }}</span>
+              </div>
+              <div class="card-body">
+                <div class="card-title">{{ g.name }}</div>
+                <div class="card-meta">{{ g.summary || 'No description' }}</div>
+                <div class="card-actions">
+                  <button class="btn-play" @click.stop="playGame(g.name)">{{ g.installedVersionId ? 'Play' : 'Install' }}</button>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <div v-else class="list-view">
+            <div v-for="g in filtered()" :key="g.id" class="list-row" @click="selectGame(g.id)">
+              <div class="cover" style="background:#2a475e">
+                <img v-if="g.coverUrl" :src="g.coverUrl" alt="" style="width:100%;height:100%;object-fit:cover;position:absolute;inset:0" />
+                <span v-else style="font-weight:700;font-size:11px">{{ initials(g.name) }}</span>
+              </div>
+              <div>
+                <div class="name">{{ g.name }}</div>
+                <div class="meta">{{ g.summary || 'No description' }}</div>
+              </div>
+              <span class="badge" :class="g.installedVersionId ? 'ok' : 'warn'">{{ g.installedVersionId ? 'Installed' : 'Not installed' }}</span>
+              <button class="btn-play" @click.stop="playGame(g.name)">{{ g.installedVersionId ? 'Play' : 'Install' }}</button>
+            </div>
+          </div>
+
+          <div v-if="filtered().length === 0" class="empty">No games match.</div>
+        </main>
+
+        <!-- game detail modal -->
+        <div v-if="gameDetailOpen" class="modal-backdrop" @click.self="gameDetailOpen = false">
+          <div class="modal">
+            <div class="modal-header">
+              <h2>{{ selectedGame()?.name }}</h2>
+              <button class="modal-close" @click="gameDetailOpen = false">✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="gd-top">
+                <div class="cover-large" style="background:#2a475e">
+                  <img v-if="selectedGame()?.coverUrl" :src="selectedGame()!.coverUrl!" alt="" style="width:100%;height:100%;object-fit:cover" />
+                  <span v-else style="font-weight:700;font-size:20px">{{ initials(selectedGame()?.name || '') }}</span>
+                </div>
+                <div class="gd-details">
+                  <div class="field"><span class="k">Status</span><span class="v badge">{{ selectedGame()?.installedVersionId ? 'Installed' : 'Not installed' }}</span></div>
+                  <div class="field"><span class="k">Summary</span><span class="v">{{ selectedGame()?.summary || '-' }}</span></div>
+                </div>
+              </div>
+              <p class="desc">{{ selectedGame()?.summary }}</p>
+            </div>
+            <div class="modal-footer">
+              <button class="btn-ghost" @click="gameDetailOpen = false">Close</button>
+              <button class="btn-play">{{ selectedGame()?.installedVersionId ? 'Play' : 'Install' }}</button>
+            </div>
+          </div>
+        </div>
       </div>
+    </div>
 
-      <ul v-if="saveRoots" class="mb-3 space-y-1 text-sm text-neutral-400">
-        <li v-for="r in saveRoots" :key="r.label" class="flex items-center gap-2">
-          <span :class="r.exists ? 'text-emerald-400' : 'text-red-400'">●</span>
-          <span class="font-mono">{{ r.path }}</span>
-          <span v-if="!r.exists" class="text-xs">(missing)</span>
-          <span v-if="!r.recursive" class="text-xs">(top level only)</span>
-        </li>
-        <li v-if="saveRoots.length === 0">No save paths configured for this game on this platform.</li>
-      </ul>
+    <!-- user settings modal -->
+    <div v-if="userSettingsOpen" class="modal-backdrop" @click.self="userSettingsOpen = false">
+      <div class="modal">
+        <div class="modal-header">
+          <h2>User settings</h2>
+          <button class="modal-close" @click="userSettingsOpen = false">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="subtitle">Server: {{ serverUrl }}</p>
+          <p class="subtitle">{{ status }}</p>
+          <div v-if="!me" class="space-y-2">
+            <input v-model="serverUrl" placeholder="https://your-server" class="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-2" />
+            <button class="btn-primary" @click="saveServer" :disabled="busy">Save</button>
+            <button class="btn-primary" @click="startPair" :disabled="busy">Get pairing code</button>
+            <button v-if="pairCode" class="btn-ghost" @click="finishPair" :disabled="busy">I approved {{ pairCode }}</button>
+          </div>
+          <div v-else class="space-y-2">
+            <p>Signed in as {{ me.username }}</p>
+            <button class="btn-ghost" @click="signOut">Sign out</button>
+          </div>
+          <p v-if="error" style="color:#e07070" class="text-sm mt-2">{{ error }}</p>
 
-      <table v-if="saveVersions.length" class="w-full text-left text-sm">
-        <thead class="text-xs text-neutral-500">
-          <tr>
-            <th class="py-1">Ver</th>
-            <th>Kind</th>
-            <th>Size</th>
-            <th>When</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="v in saveVersions" :key="v.id" class="border-t border-neutral-800">
-            <td class="py-2 font-mono">v{{ v.seq }}</td>
-            <td>{{ v.kind }}<span v-if="v.pinned" class="ml-1 text-amber-300">pinned</span></td>
-            <td class="oc-num">{{ formatBytes(v.size) }}</td>
-            <td class="text-neutral-500">{{ v.createdAt.slice(0, 16).replace("T", " ") }}</td>
-            <td class="space-x-2 text-right">
-              <button class="text-indigo-400 hover:underline" :disabled="busy" @click="restoreVersion(v)">
-                Restore
-              </button>
-              <button class="text-neutral-400 hover:underline" :disabled="busy" @click="togglePin(v)">
-                {{ v.pinned ? "Unpin" : "Pin" }}
-              </button>
-              <button
-                v-if="!v.pinned"
-                class="text-red-400 hover:underline"
-                :disabled="busy"
-                @click="deleteVersion(v)"
-              >
-                Delete
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else-if="saveGame" class="text-sm text-neutral-500">No saved versions yet for slot {{ saveSlot }}.</p>
-    </section>
-  </main>
+          <h3 style="margin:16px 0 6px;color:var(--text-strong);font-size:14px;">Cloud saves</h3>
+          <div class="form-grid" style="margin-bottom:8px">
+            <select v-model="saveGame" class="rounded border border-neutral-700 bg-neutral-900 px-3 py-2">
+              <option value="" disabled>Select a game</option>
+              <option v-for="g in library" :key="g.id" :value="g.id">{{ g.name }}</option>
+            </select>
+            <button class="btn-ghost" @click="inspectSaves" :disabled="busy || !saveGame">Inspect</button>
+            <button class="btn-primary" @click="syncNow" :disabled="busy || !saveGame">Sync</button>
+          </div>
+          <p v-if="syncMessage" class="text-sm text-zinc-400">{{ syncMessage }}</p>
+          <div v-if="syncResult" class="text-sm mb-2">
+            <span v-if="syncResult.kind === 'pushed'">Pushed {{ syncResult.fileCount }} file(s) as v{{ syncResult.seq }}.</span>
+            <span v-else-if="syncResult.kind === 'pulled'">Pulled v{{ syncResult.seq }}, wrote {{ syncResult.filesWritten }} file(s).</span>
+            <span v-else-if="syncResult.kind === 'noop'">Up to date at v{{ syncResult.seq }}.</span>
+            <span v-else-if="syncResult.kind === 'conflict'">Conflict at v{{ syncResult.serverSeq }}.</span>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-ghost" @click="userSettingsOpen = false">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- downloads modal -->
+    <div v-if="downloadsOpen" class="modal-backdrop" @click.self="downloadsOpen = false">
+      <div class="modal">
+        <div class="modal-header">
+          <h2>Downloads</h2>
+          <button class="modal-close" @click="downloadsOpen = false">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="dl-section">
+            <div class="dl-section-title">Up Next (1)</div>
+            <div class="dl-card">
+              <div class="dl-card-head">
+                <div class="dl-name">Aurora Drift</div>
+                <div class="dl-size">12.4 GiB</div>
+              </div>
+              <div class="dl-bar"><div class="dl-fill" style="width:62%"></div></div>
+              <div class="dl-meta">
+                <span>62% - 7.7 GiB / 12.4 GiB</span>
+                <span class="dl-speed">3.2 MiB/s</span>
+              </div>
+              <div class="dl-actions">
+                <button class="btn-ghost">Pause</button>
+                <button class="btn-ghost">Unschedule</button>
+              </div>
+            </div>
+          </div>
+          <div class="dl-section">
+            <div class="dl-section-title">Unscheduled (1)</div>
+            <div class="dl-card">
+              <div class="dl-card-head">
+                <div class="dl-name">Frostline</div>
+                <div class="dl-size">31.2 GiB</div>
+              </div>
+              <div class="dl-meta">
+                <span>Paused - not downloading</span>
+              </div>
+              <div class="dl-actions">
+                <button class="btn-ghost">Schedule</button>
+                <button class="btn-ghost">Remove</button>
+              </div>
+            </div>
+          </div>
+          <div class="dl-stats">
+            <div class="dl-stat"><span class="dl-stat-label">NETWORK</span><span class="dl-stat-val">3.2 Mbps</span></div>
+            <div class="dl-stat"><span class="dl-stat-label">PEAK</span><span class="dl-stat-val">24 Mbps</span></div>
+            <div class="dl-stat"><span class="dl-stat-label">DISK</span><span class="dl-stat-val">0 bps</span></div>
+          </div>
+          <label class="dl-auto"><input type="checkbox" checked /> Auto-updates enabled</label>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-ghost" @click="downloadsOpen = false">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </template>
+
+<style scoped>
+/* paste of mock CSS (abbreviated) */
+.app { display: grid; grid-template-rows: 48px 1fr; height: 100vh; }
+.topbar { display: flex; align-items: center; gap: 16px; padding: 0 16px; background: linear-gradient(180deg, #2f3335 0%, #272a2b 100%); border-bottom: 1px solid #1a1d1e; }
+.logo { font-weight: 700; font-size: 18px; color: #fff; }
+.logo span { color: #cff116; }
+.topnav { display: flex; gap: 4px; }
+.topnav button { background: none; border: none; color: #8a9399; padding: 6px 10px; border-radius: 3px; font-size: 13px; }
+.topnav button:hover { color: #fff; background: rgba(255,255,255,0.06); }
+.topnav button.active { color: #fff; }
+.search { margin-left: auto; display: flex; align-items: center; background: #1a1d1e; border: 1px solid #1a1d1e; border-radius: 3px; padding: 0 10px; width: 260px; }
+.search input { background: none; border: none; color: #d6dee2; padding: 6px 0; width: 100%; outline: none; }
+.user-menu { position: relative; }
+.user-trigger { display: flex; align-items: center; gap: 8px; background: none; border: none; color: #8a9399; font-size: 13px; padding: 4px 6px; border-radius: 3px; cursor: pointer; }
+.user-trigger:hover { background: rgba(255,255,255,0.06); color: #d6dee2; }
+.avatar { width: 28px; height: 28px; border-radius: 2px; background: #5c6622; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 600; font-size: 12px; }
+.view { height: 100%; min-height: 0; }
+.body { display: grid; grid-template-columns: 1fr; min-height: 0; height: 100%; }
+.main { overflow-y: auto; padding: 16px; background: radial-gradient(ellipse at top, #2f3335 0%, #272a2b 70%); color: #d6dee2; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 14px; }
+.toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.toolbar h2 { margin: 0; font-size: 18px; color: #fff; font-weight: 600; }
+.toolbar .spacer { flex: 1; }
+.collections-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #1a1d1e; }
+.coll-btn { background: #363a3c; border: 1px solid #1a1d1e; color: #8a9399; padding: 6px 12px; border-radius: 3px; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.coll-btn:hover { color: #d6dee2; border-color: #96a921; }
+.coll-btn.active { background: rgba(207,241,22,0.15); border-color: #cff116; color: #fff; }
+.coll-sep { width: 1px; height: 20px; background: #1a1d1e; margin: 0 4px; }
+.count { color: #8a9399; font-size: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.list-view { display: flex; flex-direction: column; gap: 4px; }
+.list-row { display: grid; grid-template-columns: 60px 1fr auto auto; gap: 10px; align-items: center; background: #2f3335; border: 1px solid #1a1d1e; border-radius: 3px; padding: 6px 10px; cursor: pointer; }
+.list-row:hover { background: #3a3f42; border-color: #96a921; }
+.list-row .cover { aspect-ratio: 460 / 215; border-radius: 2px; font-size: 11px; position: relative; overflow: hidden; }
+.list-row .name { color: #fff; font-weight: 600; font-size: 13px; }
+.list-row .meta { color: #8a9399; font-size: 11px; }
+.card { background: #2f3335; border: 1px solid #1a1d1e; border-radius: 3px; overflow: hidden; cursor: pointer; transition: transform 120ms ease, box-shadow 120ms ease, background 120ms ease; }
+.card:hover { background: #3a3f42; transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,0.4); border-color: #96a921; }
+.card.selected { outline: 2px solid #cff116; }
+.cover { aspect-ratio: 460 / 215; display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
+.cover .badge { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,0.6); color: #8a9399; font-size: 10px; padding: 2px 6px; border-radius: 2px; }
+.card-body { padding: 8px 10px; }
+.card-title { font-size: 13px; color: #fff; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-meta { font-size: 11px; color: #8a9399; margin-top: 2px; }
+.card-actions { display: flex; gap: 6px; margin-top: 8px; }
+.btn-play { background: #cff116; color: #1a1d1e; border: none; padding: 4px 12px; border-radius: 3px; font-size: 12px; font-weight: 600; flex: 1; box-shadow: 0 0 0 1px rgba(207,241,22,0.25), 0 2px 8px rgba(207,241,22,0.15); cursor: pointer; }
+.btn-play:hover { background: #96a921; color: #fff; }
+.btn-ghost { background: none; border: 1px solid #1a1d1e; color: #8a9399; padding: 4px 8px; border-radius: 3px; font-size: 12px; cursor: pointer; }
+.btn-ghost:hover { color: #d6dee2; border-color: #96a921; }
+.btn-primary { background: #cff116; color: #1a1d1e; border: none; padding: 6px 12px; border-radius: 3px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.btn-primary:hover { background: #96a921; color: #fff; }
+.empty { text-align: center; color: #8a9399; padding: 40px 16px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 2px; font-size: 11px; background: #363a3c; color: #8a9399; }
+.badge.ok { background: rgba(207,241,22,0.15); color: #cff116; }
+.badge.warn { background: rgba(224,112,112,0.15); color: #e07070; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; }
+.modal-backdrop[hidden] { display: none; }
+.modal { background: #2f3335; border: 1px solid #1a1d1e; border-radius: 6px; width: 100%; max-width: 640px; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0,0,0,0.6); }
+.modal-header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid #1a1d1e; }
+.modal-header h2 { margin: 0; color: #fff; font-size: 18px; }
+.modal-close { background: none; border: none; color: #8a9399; font-size: 18px; padding: 4px 8px; border-radius: 3px; cursor: pointer; }
+.modal-close:hover { background: rgba(255,255,255,0.06); color: #d6dee2; }
+.modal-body { padding: 16px; overflow-y: auto; color: #d6dee2; font-size: 14px; }
+.modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid #1a1d1e; }
+.gd-top { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.gd-details { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; background: #363a3c; border: 1px solid #1a1d1e; border-radius: 6px; padding: 12px; }
+.gd-details .field { display: flex; flex-direction: column; gap: 2px; }
+.gd-details .field .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px; color: #8a9399; }
+.gd-details .field .v { font-size: 13px; color: #fff; font-weight: 500; }
+.desc { color: #d6dee2; font-size: 13px; line-height: 1.5; margin: 8px 0 12px; }
+.subtitle { color: #8a9399; font-size: 13px; margin-bottom: 16px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 600px; }
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field label { font-size: 12px; color: #8a9399; }
+.field input, .field select { background: #363a3c; border: 1px solid #1a1d1e; color: #d6dee2; padding: 6px 8px; border-radius: 3px; font-size: 13px; }
+.dl-section { margin-bottom: 12px; }
+.dl-section-title { font-size: 12px; font-weight: 600; color: #8a9399; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+.dl-card { background: #2f3335; border: 1px solid #1a1d1e; border-radius: 6px; padding: 10px 12px; }
+.dl-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.dl-card .dl-name { color: #fff; font-weight: 600; font-size: 13px; }
+.dl-card .dl-size { color: #8a9399; font-size: 12px; }
+.dl-card .dl-bar { height: 6px; background: #1a1d1e; border-radius: 3px; overflow: hidden; margin: 6px 0; }
+.dl-card .dl-fill { height: 100%; background: #cff116; border-radius: 3px; }
+.dl-card .dl-meta { display: flex; justify-content: space-between; font-size: 11px; color: #8a9399; margin-bottom: 6px; }
+.dl-card .dl-speed { color: #cff116; }
+.dl-card .dl-actions { display: flex; gap: 6px; }
+.dl-stats { display: flex; gap: 16px; padding: 8px 0; border-top: 1px solid #1a1d1e; margin-top: 8px; }
+.dl-stat { display: flex; flex-direction: column; gap: 2px; }
+.dl-stat-label { font-size: 10px; color: #8a9399; text-transform: uppercase; letter-spacing: 0.5px; }
+.dl-stat-val { font-size: 13px; color: #fff; font-weight: 600; }
+.dl-auto { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #8a9399; margin-top: 4px; }
+</style>
