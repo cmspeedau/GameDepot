@@ -616,14 +616,33 @@
     }
     .downloads-body { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
     .downloads-body[hidden] { display: none; }
-    .dl-row {
-      display: grid;
-      grid-template-columns: 140px 1fr 48px 70px 50px auto;
-      gap: 10px;
-      align-items: center;
-      font-size: 12px;
+    .dl-section { margin-bottom: 12px; }
+    .dl-section-title { font-size: 12px; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+    .dl-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
     }
-    .dl-speed, .dl-eta { color: var(--text-dim); text-align: right; }
+    .dl-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .dl-card .dl-name { color: var(--text-strong); font-weight: 600; font-size: 13px; }
+    .dl-card .dl-size { color: var(--text-dim); font-size: 12px; }
+    .dl-card .dl-bar { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin: 6px 0; }
+    .dl-card .dl-fill { height: 100%; background: var(--accent); border-radius: 3px; }
+    .dl-card .dl-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-dim); margin-bottom: 6px; }
+    .dl-card .dl-speed { color: var(--accent); }
+    .dl-card .dl-actions { display: flex; gap: 6px; }
+    .dl-stats {
+      display: flex;
+      gap: 16px;
+      padding: 8px 0;
+      border-top: 1px solid var(--border);
+      margin-top: 8px;
+    }
+    .dl-stat { display: flex; flex-direction: column; gap: 2px; }
+    .dl-stat-label { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+    .dl-stat-val { font-size: 13px; color: var(--text-strong); font-weight: 600; }
+    .dl-auto { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-dim); margin-top: 4px; }
     .dl-name { color: var(--text); }
     .dl-bar {
       height: 6px;
@@ -777,22 +796,46 @@
           <button class="modal-close" id="dl-close" aria-label="Close">✕</button>
         </div>
         <div class="modal-body">
-          <div class="dl-row">
-            <div class="dl-name">Aurora Drift</div>
-            <div class="dl-bar"><div class="dl-fill" style="width:62%"></div></div>
-            <div class="dl-pct">62%</div>
-            <div class="dl-speed">3.2 MiB/s</div>
-            <div class="dl-eta">ETA 4m</div>
-            <button class="btn-ghost">Pause</button>
+          <div class="dl-section">
+            <div class="dl-section-title">Up Next (1)</div>
+            <div class="dl-card">
+              <div class="dl-card-head">
+                <div class="dl-name">Aurora Drift</div>
+                <div class="dl-size">12.4 GiB</div>
+              </div>
+              <div class="dl-bar"><div class="dl-fill" style="width:62%"></div></div>
+              <div class="dl-meta">
+                <span>62% - 7.7 GiB / 12.4 GiB</span>
+                <span class="dl-speed">3.2 MiB/s</span>
+              </div>
+              <div class="dl-actions">
+                <button class="btn-ghost">Pause</button>
+                <button class="btn-ghost">Cancel</button>
+              </div>
+            </div>
           </div>
-          <div class="dl-row">
-            <div class="dl-name">Frostline</div>
-            <div class="dl-bar"><div class="dl-fill" style="width:100%"></div></div>
-            <div class="dl-pct">Done</div>
-            <div class="dl-speed">-</div>
-            <div class="dl-eta">-</div>
-            <button class="btn-ghost">Install</button>
+          <div class="dl-section">
+            <div class="dl-section-title">Unscheduled (1)</div>
+            <div class="dl-card">
+              <div class="dl-card-head">
+                <div class="dl-name">Frostline</div>
+                <div class="dl-size">31.2 GiB</div>
+              </div>
+              <div class="dl-meta">
+                <span>Paused</span>
+              </div>
+              <div class="dl-actions">
+                <button class="btn-ghost">Resume</button>
+                <button class="btn-ghost">Remove</button>
+              </div>
+            </div>
           </div>
+          <div class="dl-stats">
+            <div class="dl-stat"><span class="dl-stat-label">NETWORK</span><span class="dl-stat-val">3.2 Mbps</span></div>
+            <div class="dl-stat"><span class="dl-stat-label">PEAK</span><span class="dl-stat-val">24 Mbps</span></div>
+            <div class="dl-stat"><span class="dl-stat-label">DISK</span><span class="dl-stat-val">0 bps</span></div>
+          </div>
+          <label class="dl-auto"><input type="checkbox" checked /> Auto-updates enabled</label>
         </div>
         <div class="modal-footer">
           <button class="btn-ghost" id="dl-cancel">Close</button>
