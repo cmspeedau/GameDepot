@@ -15,9 +15,11 @@ WHERE user_id = $1
 ORDER BY created_at DESC;
 
 -- name: ListAllClients :many
-SELECT id, user_id, name, platform, token_hash, scopes, created_at, last_seen_at, revoked_at
-FROM clients
-ORDER BY created_at DESC;
+SELECT c.id, c.user_id, c.name, c.platform, c.token_hash, c.scopes, c.created_at, c.last_seen_at, c.revoked_at,
+       COALESCE(u.username, '') AS username
+FROM clients c
+LEFT JOIN users u ON u.id = c.user_id
+ORDER BY c.created_at DESC;
 
 -- name: CreateClient :one
 INSERT INTO clients (id, user_id, name, platform, token_hash, scopes)

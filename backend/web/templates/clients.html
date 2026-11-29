@@ -20,11 +20,12 @@
     </form>
     <h2 class="text-lg mb-2">Paired clients</h2>
     <table class="w-full text-sm mb-6">
-      <thead><tr class="text-left text-zinc-400"><th class="py-2">Name</th><th>Platform</th><th>Created</th><th>Revoked</th></tr></thead>
+      <thead><tr class="text-left text-zinc-400"><th class="py-2">Name</th><th>User</th><th>Platform</th><th>Created</th><th>Revoked</th></tr></thead>
       <tbody>
       {{range .Clients}}
         <tr class="border-t border-zinc-800">
           <td class="py-2">{{.Name}}</td>
+          <td>{{if .Username}}{{.Username}}{{else}}-{{end}}</td>
           <td>{{.Platform}}</td>
           <td>{{.CreatedAt.Time.Format "2006-01-02"}}</td>
           <td>{{if .RevokedAt.Valid}}yes{{else}}no{{end}}</td>

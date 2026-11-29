@@ -203,20 +203,35 @@ func (q *Queries) GetPairingCode(ctx context.Context, codeHash []byte) (PairingC
 }
 
 const listAllClients = `-- name: ListAllClients :many
-SELECT id, user_id, name, platform, token_hash, scopes, created_at, last_seen_at, revoked_at
-FROM clients
-ORDER BY created_at DESC
+SELECT c.id, c.user_id, c.name, c.platform, c.token_hash, c.scopes, c.created_at, c.last_seen_at, c.revoked_at,
+       COALESCE(u.username, '') AS username
+FROM clients c
+LEFT JOIN users u ON u.id = c.user_id
+ORDER BY c.created_at DESC
 `
 
-func (q *Queries) ListAllClients(ctx context.Context) ([]Client, error) {
+type ListAllClientsRow struct {
+	ID         pgtype.UUID
+	UserID     pgtype.UUID
+	Name       string
+	Platform   string
+	TokenHash  []byte
+	Scopes     []string
+	CreatedAt  pgtype.Timestamptz
+	LastSeenAt pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
+	Username   string
+}
+
+func (q *Queries) ListAllClients(ctx context.Context) ([]ListAllClientsRow, error) {
 	rows, err := q.db.Query(ctx, listAllClients)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Client
+	var items []ListAllClientsRow
 	for rows.Next() {
-		var i Client
+		var i ListAllClientsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserID,
@@ -227,6 +242,7 @@ func (q *Queries) ListAllClients(ctx context.Context) ([]Client, error) {
 			&i.CreatedAt,
 			&i.LastSeenAt,
 			&i.RevokedAt,
+			&i.Username,
 		); err != nil {
 			return nil, err
 		}
