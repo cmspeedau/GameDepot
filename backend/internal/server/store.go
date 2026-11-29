@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -214,7 +215,10 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 	s.render(c, "stores_library.html", gin.H{"Games": items})
 }
 
-// handleUbisoftIngest queues one product for acquisition.
+// handleUbisoftIngest registers an owned Ubisoft title as a store_client game.
+// Ubisoft titles launch through the Ubisoft Connect client, so no files are
+// acquired into the depot: the title is recorded in the catalog with a
+// store_client runner recipe pointing at the Ubisoft provider.
 func (s *Server) handleUbisoftIngest(c *gin.Context) {
 	if !s.storeEnabled(c) {
 		return
@@ -226,51 +230,73 @@ func (s *Server) handleUbisoftIngest(c *gin.Context) {
 		return
 	}
 	title := strings.TrimSpace(c.PostForm("title"))
+	if title == "" {
+		title = "Ubisoft title " + productID
+	}
 	platform := strings.TrimSpace(c.PostForm("platform"))
 	if platform == "" {
 		platform = "windows"
 	}
 
-	client, conn, ok := s.ubisoftClient(c.Request.Context())
-	if !ok {
-		c.Redirect(http.StatusFound, "/dashboard/stores?flash=no+ubisoft+connection")
-		return
+	ctx := c.Request.Context()
+	// Reuse an existing mapping if this product was registered before.
+	product, err := s.db.GetStoreProduct(ctx, db.GetStoreProductParams{Provider: "ubisoft", ProductID: productID, Platform: platform})
+	hadProduct := err == nil
+	var gameID uuid.UUID
+	if hadProduct && product.GameID.Valid {
+		if _, err := s.db.GetGameByID(ctx, product.GameID); err == nil {
+			gameID = uuid.UUID(product.GameID.Bytes)
+		}
+	}
+	if gameID == uuid.Nil {
+		gameID = uuid.New()
+		slug := ingest.Slugify(title)
+		if _, err := s.db.CreateGame(ctx, db.CreateGameParams{
+			ID:   pgtype.UUID{Bytes: gameID, Valid: true},
+			Slug: slug,
+			Name: title,
+		}); err != nil {
+			c.Redirect(http.StatusFound, "/dashboard/stores?flash=register+failed")
+			return
+		}
 	}
 
-	task := s.tasks.StartFor("ingest", "ubisoft:"+productID+":"+platform, sess.UserID,
-		func(ctx context.Context, t *tasks.Task) error {
-			t.AppendLog(fmt.Sprintf("acquiring Ubisoft product %s (%s)", productID, platform))
-			result, err := s.ingestSvc.Run(ctx, client, ingest.Options{
-				Provider:    "ubisoft",
-				ProductID:   productID,
-				Title:       title,
-				Platform:    platform,
-				StagingRoot: s.stagingRoot(),
-				DepotRoot:   s.depotRoot(),
-				PublisherID: pgtype.UUID{Bytes: sess.UserID, Valid: true},
-				Force:       c.PostForm("force") == "1",
-				Progress: func(done, total int64) {
-					if total > 0 {
-						t.SetProgress(float64(done) / float64(total))
-					}
-				},
-			})
-			if err != nil {
-				if errors.Is(err, store.ErrReauth) {
-					s.markStoreConnectionError(ctx, "ubisoft")
-				}
-				return err
-			}
-			if result.Reused {
-				t.AppendLog("already current at build " + result.BuildID)
-				return nil
-			}
-			t.AppendLog(fmt.Sprintf("published %s (%d files, %d bytes)", result.Digest, result.Files, result.Bytes))
-			t.AppendLog("game: /dashboard/games/" + result.GameID.String())
-			_ = conn
-			return nil
+	// Record the store product mapping (no build/digest; the client owns the files).
+	productRowID := uuid.New()
+	if product.ID.Valid {
+		productRowID = uuid.UUID(product.ID.Bytes)
+	}
+	_, _ = s.db.UpsertStoreProduct(ctx, db.UpsertStoreProductParams{
+		ID:        pgtype.UUID{Bytes: productRowID, Valid: true},
+		Provider:  "ubisoft",
+		ProductID: productID,
+		GameID:    pgtype.UUID{Bytes: gameID, Valid: true},
+		Title:     title,
+		Platform:  platform,
+	})
+
+	// Create a store_client runner recipe pointing at the Ubisoft client.
+	profile := map[string]any{"runner": "store_client", "storeClient": "ubisoft"}
+	blob, _ := json.Marshal(profile)
+	existing, err := s.db.GetRunnerRecipeForGame(ctx, pgtype.UUID{Bytes: gameID, Valid: true})
+	if err == nil {
+		_, _ = s.db.UpdateRunnerRecipe(ctx, db.UpdateRunnerRecipeParams{
+			ID:            existing.ID,
+			Profile:       blob,
+			Source:        "ubisoft",
+			Compatibility: existing.Compatibility,
 		})
-	c.Redirect(http.StatusFound, "/dashboard/tasks/"+task.ID.String())
+	} else {
+		_, _ = s.db.CreateRunnerRecipe(ctx, db.CreateRunnerRecipeParams{
+			ID:            pgtype.UUID{Bytes: uuid.New(), Valid: true},
+			GameID:        pgtype.UUID{Bytes: gameID, Valid: true},
+			Profile:       blob,
+			Source:        "ubisoft",
+			Compatibility: "untested",
+		})
+	}
+	_ = sess
+	c.Redirect(http.StatusFound, "/dashboard/games/"+gameID.String()+"?flash=registered")
 }
 
 // ubisoftClient returns a usable Ubisoft client for the instance's newest active connection.
