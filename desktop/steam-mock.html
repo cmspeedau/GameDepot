@@ -618,11 +618,12 @@
     .downloads-body[hidden] { display: none; }
     .dl-row {
       display: grid;
-      grid-template-columns: 140px 1fr 48px auto;
+      grid-template-columns: 140px 1fr 48px 70px 50px auto;
       gap: 10px;
       align-items: center;
       font-size: 12px;
     }
+    .dl-speed, .dl-eta { color: var(--text-dim); text-align: right; }
     .dl-name { color: var(--text); }
     .dl-bar {
       height: 6px;
@@ -703,27 +704,7 @@
           <div class="grid" id="grid" role="list"></div>
           <div class="list-view" id="list-view" hidden></div>
           <div class="empty" id="empty" hidden>No games match this filter.</div>
-          <section class="downloads-box" id="downloads-box" aria-label="Downloads">
-            <div class="downloads-header">
-              <span>Downloads</span>
-              <div class="spacer"></div>
-              <button class="btn-ghost" id="downloads-toggle">Show</button>
-            </div>
-            <div class="downloads-body" id="downloads-body" hidden>
-              <div class="dl-row">
-                <div class="dl-name">Aurora Drift</div>
-                <div class="dl-bar"><div class="dl-fill" style="width:62%"></div></div>
-                <div class="dl-pct">62%</div>
-                <button class="btn-ghost">Pause</button>
-              </div>
-              <div class="dl-row">
-                <div class="dl-name">Frostline</div>
-                <div class="dl-bar"><div class="dl-fill" style="width:100%"></div></div>
-                <div class="dl-pct">Done</div>
-                <button class="btn-ghost">Install</button>
-              </div>
-            </div>
-          </section>
+          <button class="btn-ghost" id="open-downloads" style="margin-top:12px;">Downloads</button>
         </main>
         <!-- game detail modal -->
         <div class="modal-backdrop" id="game-detail-modal" hidden role="dialog" aria-modal="true" aria-labelledby="gd-title">
@@ -784,6 +765,37 @@
         <div class="modal-footer">
           <button class="btn-ghost" id="us-cancel">Cancel</button>
           <button class="btn-primary">Save changes</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Downloads modal -->
+    <div class="modal-backdrop" id="downloads-modal" hidden role="dialog" aria-modal="true" aria-labelledby="dl-title">
+      <div class="modal">
+        <div class="modal-header">
+          <h2 id="dl-title">Downloads</h2>
+          <button class="modal-close" id="dl-close" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="dl-row">
+            <div class="dl-name">Aurora Drift</div>
+            <div class="dl-bar"><div class="dl-fill" style="width:62%"></div></div>
+            <div class="dl-pct">62%</div>
+            <div class="dl-speed">3.2 MiB/s</div>
+            <div class="dl-eta">ETA 4m</div>
+            <button class="btn-ghost">Pause</button>
+          </div>
+          <div class="dl-row">
+            <div class="dl-name">Frostline</div>
+            <div class="dl-bar"><div class="dl-fill" style="width:100%"></div></div>
+            <div class="dl-pct">Done</div>
+            <div class="dl-speed">-</div>
+            <div class="dl-eta">-</div>
+            <button class="btn-ghost">Install</button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-ghost" id="dl-cancel">Close</button>
         </div>
       </div>
     </div>
@@ -1252,13 +1264,12 @@
       });
     });
 
-    const dlToggle = document.getElementById("downloads-toggle");
-    const dlBody = document.getElementById("downloads-body");
-    dlToggle.addEventListener("click", () => {
-      const open = dlBody.hidden;
-      dlBody.hidden = !open;
-      dlToggle.textContent = open ? "Hide" : "Show";
-    });
+    const dlModal = document.getElementById("downloads-modal");
+    document.getElementById("open-downloads").addEventListener("click", () => { dlModal.hidden = false; });
+    document.getElementById("dl-close").addEventListener("click", () => { dlModal.hidden = true; });
+    document.getElementById("dl-cancel").addEventListener("click", () => { dlModal.hidden = true; });
+    dlModal.addEventListener("click", (e) => { if (e.target === dlModal) dlModal.hidden = true; });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dlModal.hidden) dlModal.hidden = true; });
 
     // Library wiring
     document.querySelectorAll(".collections-bar button[data-filter]").forEach(b => {
