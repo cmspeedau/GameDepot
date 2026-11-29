@@ -111,7 +111,7 @@
       </label>
       <label class="block">
         <span class="text-sm">Store client (when runner=store_client, e.g. ubisoft)</span>
-        <input name="store_client" value="{{if .Recipe.ID.Valid}}{{.RecipeProfile.StoreClient}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+        <input name="store_client" value="{{if .Recipe.ID.Valid}}{{.RecipeProfile.StoreClient}}{{end}}" placeholder="e.g. ubisoft, ea" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
       </label>
       <label class="block">
         <span class="text-sm">Environment (KEY=VALUE, one per line)</span>
