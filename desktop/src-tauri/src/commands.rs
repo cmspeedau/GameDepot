@@ -89,10 +89,17 @@ pub async fn install_version(
         max_attempts: 5,
         sleeper: Arc::new(SystemSleeper),
     };
-    installer
+    let report = installer
         .install_version(&game_id, &version_id, &dest)
         .await
-        .map_err(e)
+        .map_err(e)?;
+
+    // Sync the install back to the server so the library reflects it.
+    if let Ok(client) = state.client() {
+        let _ = client.report_install(&game_id, &version_id).await;
+    }
+
+    Ok(report)
 }
 
 #[tauri::command]

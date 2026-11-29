@@ -205,6 +205,7 @@ pub trait ApiClient: Send + Sync {
     async fn me(&self) -> Result<Me, ApiError>;
     async fn library(&self) -> Result<Vec<LibraryItem>, ApiError>;
     async fn recipe(&self, game_id: &str) -> Result<RunnerRecipe, ApiError>;
+    async fn report_install(&self, game_id: &str, version_id: &str) -> Result<(), ApiError>;
     async fn record_compatibility(&self, game_id: &str, compatibility: &str) -> Result<(), ApiError>;
     async fn release(&self, version_id: &str) -> Result<ReleaseInfo, ApiError>;
     async fn get_manifest(&self, digest: &str) -> Result<Vec<u8>, ApiError>;
@@ -316,6 +317,21 @@ impl ApiClient for HttpApiClient {
     async fn recipe(&self, game_id: &str) -> Result<RunnerRecipe, ApiError> {
         let rb = self.apply_auth(self.http.get(self.url(&format!("/api/v1/games/{game_id}/recipe"))));
         self.send_json(rb).await
+    }
+
+    async fn report_install(&self, game_id: &str, version_id: &str) -> Result<(), ApiError> {
+        let rb = self.apply_auth(
+            self.http
+                .post(self.url("/api/v1/installs"))
+                .json(&serde_json::json!({ "gameId": game_id, "versionId": version_id })),
+        );
+        let resp = rb.send().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.bytes().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+            return Err(parse_api_error(status.as_u16(), &body));
+        }
+        Ok(())
     }
 
     async fn record_compatibility(&self, game_id: &str, compatibility: &str) -> Result<(), ApiError> {

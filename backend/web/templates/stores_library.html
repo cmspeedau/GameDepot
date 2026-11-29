@@ -3,9 +3,12 @@
 {{else if not .Games}}
 <p class="text-sm text-zinc-500">No entitled games found for this account.</p>
 {{else}}
-<p class="text-sm text-zinc-400 mb-3">{{len .Games}} entitled product(s). Ingesting a title
-  creates a catalog entry and a runner recipe for it; GOG and Epic acquire the files and
-  build a release, while Ubisoft titles launch through the Ubisoft Connect client.</p>
+<p class="text-sm text-zinc-400 mb-3">{{len .Games}} entitled product(s). Ingesting downloads
+  the files, then builds a release from them like any other library source. GOG reports
+  Linux for some titles and has no Linux depot builds for any of them, so that option is
+  shown but not selectable; ingest the Windows build and run it through the compatibility
+  tool (ADR-0010). Ubisoft titles register as store_client games and launch through the
+  Ubisoft Connect client without acquiring files.</p>
 <table class="w-full text-sm">
   <thead><tr class="text-left text-zinc-400"><th class="py-2">Title</th><th>GOG reports</th><th>Product</th><th></th></tr></thead>
   <tbody>

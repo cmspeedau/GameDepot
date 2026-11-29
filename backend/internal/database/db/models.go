@@ -66,6 +66,15 @@ type Client struct {
 	RevokedAt  pgtype.Timestamptz
 }
 
+type ClientInstall struct {
+	ID          pgtype.UUID
+	ClientID    pgtype.UUID
+	GameID      pgtype.UUID
+	VersionID   pgtype.UUID
+	InstalledAt pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
 type Collection struct {
 	ID        pgtype.UUID
 	UserID    pgtype.UUID

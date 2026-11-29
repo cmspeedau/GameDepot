@@ -29,6 +29,22 @@ RETURNING id, user_id, name, platform, scopes, created_at, last_seen_at;
 -- name: RevokeClient :exec
 UPDATE clients SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL;
 
+-- name: UpsertClientInstall :one
+INSERT INTO client_installs (id, client_id, game_id, version_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (client_id, game_id) DO UPDATE SET version_id = EXCLUDED.version_id, updated_at = now()
+RETURNING id, client_id, game_id, version_id, installed_at, updated_at;
+
+-- name: ListClientInstalls :many
+SELECT id, client_id, game_id, version_id, installed_at, updated_at
+FROM client_installs
+WHERE client_id = $1;
+
+-- name: GetClientInstall :one
+SELECT id, client_id, game_id, version_id, installed_at, updated_at
+FROM client_installs
+WHERE client_id = $1 AND game_id = $2;
+
 -- name: TouchClient :exec
 UPDATE clients SET last_seen_at = now() WHERE id = $1;
 

@@ -441,6 +441,18 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		c.JSON(500, gin.H{"error": gin.H{"code": "internal", "message": "list failed"}})
 		return
 	}
+	// Per-client install state, so the desktop can show what it has installed.
+	installed := map[string]string{}
+	if client, ok := c.Get("client"); ok {
+		if cl, ok := client.(db.Client); ok {
+			rows, _ := s.db.ListClientInstalls(c.Request.Context(), cl.ID)
+			for _, r := range rows {
+				if r.VersionID.Valid {
+					installed[uuid.UUID(r.GameID.Bytes).String()] = uuid.UUID(r.VersionID.Bytes).String()
+				}
+			}
+		}
+	}
 	type item struct {
 		ID               string  `json:"id"`
 		Name             string  `json:"name"`
@@ -454,6 +466,10 @@ func (s *Server) handleLibrary(c *gin.Context) {
 		if g.CoverObjectID.Valid {
 			u := "/api/v1/objects/" + uuid.UUID(g.CoverObjectID.Bytes).String()
 			it.CoverURL = &u
+		}
+		if v, ok := installed[it.ID]; ok {
+			vv := v
+			it.InstalledVersion = &vv
 		}
 		out = append(out, it)
 	}
@@ -475,6 +491,55 @@ func (s *Server) handleGame(c *gin.Context) {
 		return
 	}
 	c.JSON(200, g)
+}
+
+// handleReportInstall records that a paired client has installed a version of a game,
+// so the server can report install state back in the library listing.
+func (s *Server) handleReportInstall(c *gin.Context) {
+	client, _ := c.Get("client")
+	cl, _ := client.(db.Client)
+	gameID, err := uuid.Parse(c.PostForm("gameId"))
+	if err != nil {
+		// also accept path param or JSON
+		if v := c.Param("id"); v != "" {
+			gameID, err = uuid.Parse(v)
+		}
+	}
+	if err != nil {
+		// try JSON body
+		var body struct {
+			GameID    string `json:"gameId"`
+			VersionID string `json:"versionId"`
+		}
+		if berr := c.ShouldBindJSON(&body); berr == nil {
+			gameID, _ = uuid.Parse(body.GameID)
+			vid, _ := uuid.Parse(body.VersionID)
+			if gameID != uuid.Nil {
+				_, _ = s.db.UpsertClientInstall(c.Request.Context(), db.UpsertClientInstallParams{
+					ID:        pgtype.UUID{Bytes: uuid.New(), Valid: true},
+					ClientID:  cl.ID,
+					GameID:    pgtype.UUID{Bytes: gameID, Valid: true},
+					VersionID: pgtype.UUID{Bytes: vid, Valid: vid != uuid.Nil},
+				})
+				c.JSON(200, gin.H{"ok": true})
+				return
+			}
+		}
+		c.JSON(400, gin.H{"error": gin.H{"code": "bad_request", "message": "gameId required"}})
+		return
+	}
+	versionID, _ := uuid.Parse(c.PostForm("versionId"))
+	_, err = s.db.UpsertClientInstall(c.Request.Context(), db.UpsertClientInstallParams{
+		ID:        pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		ClientID:  cl.ID,
+		GameID:    pgtype.UUID{Bytes: gameID, Valid: true},
+		VersionID: pgtype.UUID{Bytes: versionID, Valid: versionID != uuid.Nil},
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": gin.H{"code": "server_error", "message": "save failed"}})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true})
 }
 
 func slugify(s string) string {

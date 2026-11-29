@@ -178,6 +178,31 @@ func (q *Queries) GetClientByTokenHash(ctx context.Context, tokenHash []byte) (C
 	return i, err
 }
 
+const getClientInstall = `-- name: GetClientInstall :one
+SELECT id, client_id, game_id, version_id, installed_at, updated_at
+FROM client_installs
+WHERE client_id = $1 AND game_id = $2
+`
+
+type GetClientInstallParams struct {
+	ClientID pgtype.UUID
+	GameID   pgtype.UUID
+}
+
+func (q *Queries) GetClientInstall(ctx context.Context, arg GetClientInstallParams) (ClientInstall, error) {
+	row := q.db.QueryRow(ctx, getClientInstall, arg.ClientID, arg.GameID)
+	var i ClientInstall
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.GameID,
+		&i.VersionID,
+		&i.InstalledAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getPairingCode = `-- name: GetPairingCode :one
 SELECT code_hash, name, platform, scopes, created_at, expires_at, approved_by, approved_at, claimed_at, client_id
 FROM pairing_codes
@@ -243,6 +268,39 @@ func (q *Queries) ListAllClients(ctx context.Context) ([]ListAllClientsRow, erro
 			&i.LastSeenAt,
 			&i.RevokedAt,
 			&i.Username,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClientInstalls = `-- name: ListClientInstalls :many
+SELECT id, client_id, game_id, version_id, installed_at, updated_at
+FROM client_installs
+WHERE client_id = $1
+`
+
+func (q *Queries) ListClientInstalls(ctx context.Context, clientID pgtype.UUID) ([]ClientInstall, error) {
+	rows, err := q.db.Query(ctx, listClientInstalls, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClientInstall
+	for rows.Next() {
+		var i ClientInstall
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClientID,
+			&i.GameID,
+			&i.VersionID,
+			&i.InstalledAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -345,4 +403,37 @@ UPDATE clients SET last_seen_at = now() WHERE id = $1
 func (q *Queries) TouchClient(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, touchClient, id)
 	return err
+}
+
+const upsertClientInstall = `-- name: UpsertClientInstall :one
+INSERT INTO client_installs (id, client_id, game_id, version_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (client_id, game_id) DO UPDATE SET version_id = EXCLUDED.version_id, updated_at = now()
+RETURNING id, client_id, game_id, version_id, installed_at, updated_at
+`
+
+type UpsertClientInstallParams struct {
+	ID        pgtype.UUID
+	ClientID  pgtype.UUID
+	GameID    pgtype.UUID
+	VersionID pgtype.UUID
+}
+
+func (q *Queries) UpsertClientInstall(ctx context.Context, arg UpsertClientInstallParams) (ClientInstall, error) {
+	row := q.db.QueryRow(ctx, upsertClientInstall,
+		arg.ID,
+		arg.ClientID,
+		arg.GameID,
+		arg.VersionID,
+	)
+	var i ClientInstall
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.GameID,
+		&i.VersionID,
+		&i.InstalledAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
