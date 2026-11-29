@@ -579,6 +579,63 @@
     .coll-btn:hover { color: var(--text); border-color: var(--accent-dim); }
     .coll-btn.active { background: rgba(207,241,22,0.15); border-color: var(--accent); color: var(--text-strong); }
     .coll-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+    .list-view { display: flex; flex-direction: column; gap: 4px; }
+    .list-view.hidden { display: none; }
+    .list-row {
+      display: grid;
+      grid-template-columns: 60px 1fr auto auto;
+      gap: 10px;
+      align-items: center;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 6px 10px;
+    }
+    .list-row:hover { background: var(--card-hover); border-color: var(--accent-dim); }
+    .list-row .cover {
+      aspect-ratio: 460 / 215;
+      border-radius: 2px;
+      font-size: 11px;
+    }
+    .list-row .name { color: var(--text-strong); font-weight: 600; font-size: 13px; }
+    .list-row .meta { color: var(--text-dim); font-size: 11px; }
+    .downloads-box {
+      margin-top: 16px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--panel-2);
+      padding: 10px 12px;
+    }
+    .downloads-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-strong);
+    }
+    .downloads-body { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .downloads-body[hidden] { display: none; }
+    .dl-row {
+      display: grid;
+      grid-template-columns: 140px 1fr 48px auto;
+      gap: 10px;
+      align-items: center;
+      font-size: 12px;
+    }
+    .dl-name { color: var(--text); }
+    .dl-bar {
+      height: 6px;
+      background: var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .dl-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 3px;
+    }
+    .dl-pct { color: var(--text-dim); text-align: right; }
     .mock-note {
       position: fixed;
       bottom: 8px;
@@ -644,7 +701,29 @@
             </div>
           </div>
           <div class="grid" id="grid" role="list"></div>
+          <div class="list-view" id="list-view" hidden></div>
           <div class="empty" id="empty" hidden>No games match this filter.</div>
+          <section class="downloads-box" id="downloads-box" aria-label="Downloads">
+            <div class="downloads-header">
+              <span>Downloads</span>
+              <div class="spacer"></div>
+              <button class="btn-ghost" id="downloads-toggle">Show</button>
+            </div>
+            <div class="downloads-body" id="downloads-body" hidden>
+              <div class="dl-row">
+                <div class="dl-name">Aurora Drift</div>
+                <div class="dl-bar"><div class="dl-fill" style="width:62%"></div></div>
+                <div class="dl-pct">62%</div>
+                <button class="btn-ghost">Pause</button>
+              </div>
+              <div class="dl-row">
+                <div class="dl-name">Frostline</div>
+                <div class="dl-bar"><div class="dl-fill" style="width:100%"></div></div>
+                <div class="dl-pct">Done</div>
+                <button class="btn-ghost">Install</button>
+              </div>
+            </div>
+          </section>
         </main>
         <!-- game detail modal -->
         <div class="modal-backdrop" id="game-detail-modal" hidden role="dialog" aria-modal="true" aria-labelledby="gd-title">
@@ -783,6 +862,7 @@
           state.filter = "tag:" + t;
           syncCollections();
           renderGrid();
+          renderListView();
         });
         const c = document.createElement("span");
         c.className = "count";
@@ -820,6 +900,53 @@
       hero.querySelector(".btn-ghost").addEventListener("click", () => selectGame(featured.id));
       state.selected = featured.id;
       renderGrid();
+    }
+
+    function renderListView() {
+      const lv = document.getElementById("list-view");
+      lv.innerHTML = "";
+      const list = games.filter(g => {
+        if (state.filter.startsWith("tag:")) {
+          if (g.tag !== state.filter.slice(4)) return false;
+        } else if (!matches(g)) return false;
+        if (state.search && !g.name.toLowerCase().includes(state.search.toLowerCase())) return false;
+        return true;
+      });
+      if (list.length === 0) { lv.hidden = true; return; }
+      lv.hidden = state.mode !== "list";
+      for (const g of list) {
+        const row = document.createElement("div");
+        row.className = "list-row";
+        row.innerHTML = `
+          <div class="cover">${coverArt(g)}</div>
+          <div>
+            <div class="name">${g.name}</div>
+            <div class="meta">${g.tag} · ${g.version} · ${g.size}</div>
+          </div>
+          <span class="badge ${g.installed ? "ok" : "warn"}">${g.installed ? "Installed" : "Not installed"}</span>
+          <button class="btn-play" data-play="${g.id}">${g.installed ? "Play" : "Install"}</button>`;
+        row.addEventListener("click", (e) => {
+          if (e.target.closest("button")) return;
+          selectGame(g.id);
+        });
+        lv.appendChild(row);
+      }
+      lv.querySelectorAll("[data-play]").forEach(b => {
+        b.addEventListener("click", (e) => { e.stopPropagation(); alert("Mock: " + b.textContent + " clicked for " + games.find(x=>x.id===b.dataset.play).name); });
+      });
+    }
+
+    function applyViewMode() {
+      const grid = document.getElementById("grid");
+      const lv = document.getElementById("list-view");
+      if (state.mode === "list") {
+        grid.hidden = true;
+        lv.hidden = false;
+      } else {
+        grid.hidden = false;
+        lv.hidden = true;
+      }
+      renderListView();
     }
 
     function renderGrid() {
@@ -1117,23 +1244,42 @@
     usModal.addEventListener("click", (e) => { if (e.target === usModal) closeUserSettings(); });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !usModal.hidden) closeUserSettings(); });
 
+    document.querySelectorAll(".view-toggle button").forEach(b => {
+      b.addEventListener("click", () => {
+        state.mode = b.dataset.mode;
+        document.querySelectorAll(".view-toggle button").forEach(x => x.classList.toggle("active", x === b));
+        applyViewMode();
+      });
+    });
+
+    const dlToggle = document.getElementById("downloads-toggle");
+    const dlBody = document.getElementById("downloads-body");
+    dlToggle.addEventListener("click", () => {
+      const open = dlBody.hidden;
+      dlBody.hidden = !open;
+      dlToggle.textContent = open ? "Hide" : "Show";
+    });
+
     // Library wiring
     document.querySelectorAll(".collections-bar button[data-filter]").forEach(b => {
       b.addEventListener("click", () => {
         state.filter = b.dataset.filter;
         syncCollections();
         renderGrid();
+        renderListView();
       });
     });
     document.getElementById("search").addEventListener("input", (e) => {
       state.search = e.target.value.toLowerCase();
       renderGrid();
+      renderListView();
     });
 
     renderCounts();
     renderTags();
     syncCollections();
     renderGrid();
+    applyViewMode();
   </script>
 </body>
 </html>
