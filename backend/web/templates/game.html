@@ -78,7 +78,56 @@
         </form>
       </div>
     {{end}}
+    <h2 class="text-lg mt-8 mb-2">Runner recipe</h2>
+    <p class="text-sm text-zinc-400 mb-3">Profile used by the desktop before launching. Define the runner (direct, umu, or a store client such as Ubisoft Connect) and how to start the game.</p>
+    {{if .Recipe.ID.Valid}}
+    <p class="text-xs text-zinc-500 mb-2">Current: <span class="font-mono">{{.Recipe.Source}}</span> / <span class="font-mono">{{.Recipe.Compatibility}}</span></p>
+    {{end}}
+    <form method="post" action="/dashboard/games/{{uuid .Game.ID}}/recipe" class="space-y-3">
+      <input type="hidden" name="_csrf" value="{{.CSRF}}">
+      <label class="block">
+        <span class="text-sm">Runner</span>
+        <select name="runner" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+          <option value="direct" {{if or (not .Recipe.ID.Valid) (eq .RecipeProfile.Runner "direct")}}selected{{end}}>direct</option>
+          <option value="umu" {{if eq .RecipeProfile.Runner "umu"}}selected{{end}}>umu</option>
+          <option value="store_client" {{if eq .RecipeProfile.Runner "store_client"}}selected{{end}}>store client</option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="text-sm">Executable (path inside install)</span>
+        <input name="exe" value="{{if .Recipe.ID.Valid}}{{.RecipeProfile.Exe}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+      </label>
+      <label class="block">
+        <span class="text-sm">Arguments (space-separated)</span>
+        <input name="args" value="{{if .Recipe.ID.Valid}}{{join .RecipeProfile.Args " "}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+      </label>
+      <label class="block">
+        <span class="text-sm">Working directory (inside install)</span>
+        <input name="cwd" value="{{if .Recipe.ID.Valid}}{{.RecipeProfile.Cwd}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+      </label>
+      <label class="block">
+        <span class="text-sm">umu runner id (when runner=umu)</span>
+        <input name="runner_id" value="{{if .Recipe.ID.Valid}}{{.RecipeProfile.RunnerID}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+      </label>
+      <label class="block">
+        <span class="text-sm">Store client (when runner=store_client, e.g. ubisoft)</span>
+        <input name="store_client" value="{{if .Recipe.ID.Valid}}{{.RecipeProfile.StoreClient}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+      </label>
+      <label class="block">
+        <span class="text-sm">Environment (KEY=VALUE, one per line)</span>
+        <textarea name="env" rows="3" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2"></textarea>
+      </label>
+      <div class="flex gap-2">
+        <button class="rounded bg-lime-600 px-4 py-2 text-sm font-medium">Save recipe</button>
+        {{if .Recipe.ID.Valid}}
+        <button formaction="/dashboard/games/{{uuid .Game.ID}}/recipe/delete" formmethod="post" class="text-red-400 hover:underline text-sm">Delete recipe</button>
+        {{end}}
+      </div>
+    </form>
     <form method="post" action="/dashboard/games/{{uuid .Game.ID}}/delete" class="mt-8">
+      <input type="hidden" name="_csrf" value="{{.CSRF}}">
+      <button class="text-red-400 hover:underline text-sm">Delete game</button>
+    </form>
       <input type="hidden" name="_csrf" value="{{.CSRF}}">
       <button class="text-red-400 hover:underline text-sm">Delete game</button>
     </form>

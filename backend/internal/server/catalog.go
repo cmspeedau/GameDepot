@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -252,6 +253,11 @@ func (s *Server) handleGamePage(c *gin.Context) {
 	tags, _ := s.db.ListTagsForGame(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
 	allCompanies, _ := s.db.ListCompanies(c.Request.Context())
 	allTags, _ := s.db.ListTags(c.Request.Context())
+	recipe, _ := s.db.GetRunnerRecipeForGame(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
+	var recipeProfile RunnerProfile
+	if len(recipe.Profile) > 0 {
+		_ = json.Unmarshal(recipe.Profile, &recipeProfile)
+	}
 	s.render(c, "game.html", gin.H{
 		"Title":           game.Name,
 		"Game":            game,
@@ -261,6 +267,8 @@ func (s *Server) handleGamePage(c *gin.Context) {
 		"Tags":            tags,
 		"AllCompanies":    allCompanies,
 		"AllTags":         allTags,
+		"Recipe":          recipe,
+		"RecipeProfile":   recipeProfile,
 	})
 }
 

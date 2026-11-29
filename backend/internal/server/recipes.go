@@ -2,7 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -62,4 +64,127 @@ func (s *Server) handleGameRecipe(c *gin.Context) {
 		"createdAt":     recipe.CreatedAt.Time.UTC().Format("2006-01-02T15:04:05Z07:00"),
 		"updatedAt":     recipe.UpdatedAt.Time.UTC().Format("2006-01-02T15:04:05Z07:00"),
 	})
+}
+
+// RunnerProfile is the validated shape of a runner recipe's profile. It replaces
+// the previous unvalidated blob served to clients.
+type RunnerProfile struct {
+	Runner      string            `json:"runner"`      // direct | umu | store_client
+	Exe         string            `json:"exe"`         // path inside the install, relative
+	Args        []string          `json:"args"`        // arguments, never shell-expanded
+	Env         map[string]string `json:"env"`         // extra environment variables
+	Cwd         string            `json:"cwd"`         // working directory inside the install
+	RunnerID    string            `json:"runnerId"`    // umu runner id (when runner=umu)
+	StoreClient string            `json:"storeClient"` // provider name (when runner=store_client)
+}
+
+var validRunners = map[string]bool{"direct": true, "umu": true, "store_client": true}
+
+// parseRunnerProfile validates and decodes a profile JSON blob.
+func parseRunnerProfile(raw string) (RunnerProfile, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return RunnerProfile{Runner: "direct"}, nil
+	}
+	var p RunnerProfile
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return RunnerProfile{}, fmt.Errorf("invalid profile json: %w", err)
+	}
+	if p.Runner == "" {
+		p.Runner = "direct"
+	}
+	if !validRunners[p.Runner] {
+		return RunnerProfile{}, fmt.Errorf("unknown runner %q", p.Runner)
+	}
+	if p.Runner == "umu" && p.RunnerID == "" {
+		return RunnerProfile{}, fmt.Errorf("runnerId required for umu")
+	}
+	if p.Runner == "store_client" && p.StoreClient == "" {
+		return RunnerProfile{}, fmt.Errorf("storeClient required for store_client")
+	}
+	return p, nil
+}
+
+// handleSaveRunnerRecipe creates or updates the recipe for a game (game-wide,
+// no specific version).
+func (s *Server) handleSaveRunnerRecipe(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.String(http.StatusBadRequest, "bad game id")
+		return
+	}
+	runner := c.PostForm("runner")
+	if runner == "" {
+		runner = "direct"
+	}
+	profile := RunnerProfile{
+		Runner:      runner,
+		Exe:         strings.TrimSpace(c.PostForm("exe")),
+		Cwd:         strings.TrimSpace(c.PostForm("cwd")),
+		RunnerID:    strings.TrimSpace(c.PostForm("runner_id")),
+		StoreClient: strings.TrimSpace(c.PostForm("store_client")),
+	}
+	if args := strings.TrimSpace(c.PostForm("args")); args != "" {
+		profile.Args = strings.Fields(args)
+	}
+	if env := strings.TrimSpace(c.PostForm("env")); env != "" {
+		profile.Env = map[string]string{}
+		for _, line := range strings.Split(env, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			kv := strings.SplitN(line, "=", 2)
+			if len(kv) == 2 {
+				profile.Env[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
+			}
+		}
+	}
+	if _, err := parseRunnerProfile(mustMarshal(profile)); err != nil {
+		c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape(err.Error()))
+		return
+	}
+	blob, _ := json.Marshal(profile)
+	gameID := pgtype.UUID{Bytes: id, Valid: true}
+	existing, err := s.db.GetRunnerRecipeForGame(c.Request.Context(), gameID)
+	if err == nil {
+		_, err = s.db.UpdateRunnerRecipe(c.Request.Context(), db.UpdateRunnerRecipeParams{
+			ID:            existing.ID,
+			Profile:       blob,
+			Source:        "manual",
+			Compatibility: existing.Compatibility,
+		})
+	} else {
+		_, err = s.db.CreateRunnerRecipe(c.Request.Context(), db.CreateRunnerRecipeParams{
+			ID:            pgtype.UUID{Bytes: uuid.New(), Valid: true},
+			GameID:        gameID,
+			Profile:       blob,
+			Source:        "manual",
+			Compatibility: "untested",
+		})
+	}
+	if err != nil {
+		c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash=save+failed")
+		return
+	}
+	c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash=recipe+saved")
+}
+
+func mustMarshal(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// handleDeleteRunnerRecipe removes the game-wide recipe.
+func (s *Server) handleDeleteRunnerRecipe(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.String(http.StatusBadRequest, "bad game id")
+		return
+	}
+	recipe, err := s.db.GetRunnerRecipeForGame(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
+	if err == nil {
+		_ = s.db.DeleteRunnerRecipe(c.Request.Context(), recipe.ID)
+	}
+	c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash=recipe+deleted")
 }

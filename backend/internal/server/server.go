@@ -61,7 +61,8 @@ func New(cfg config.Config, pool *pgxpool.Pool) *Server {
 			}
 			return uuid.UUID(u.Bytes).String()
 		},
-		"pct": func(f float64) int { return int(f * 100) },
+		"pct":  func(f float64) int { return int(f * 100) },
+		"join": func(ss []string, sep string) string { return strings.Join(ss, sep) },
 	}).ParseFS(web.Assets, "templates/*.html")
 	if err != nil {
 		panic(err)
@@ -125,6 +126,8 @@ func (s *Server) Handler() http.Handler {
 	dash.POST("/games/:id", s.handleGameUpdate)
 	dash.POST("/games/:id/delete", s.handleGameDelete)
 	dash.POST("/games/:id/versions", s.handleCreateVersion)
+	dash.POST("/games/:id/recipe", s.handleSaveRunnerRecipe)
+	dash.POST("/games/:id/recipe/delete", s.handleDeleteRunnerRecipe)
 	dash.POST("/versions/:id/launches", s.handleCreateLaunch)
 	dash.POST("/launches/:id/delete", s.handleDeleteLaunch)
 	dash.GET("/companies", s.handleCompaniesPage)
