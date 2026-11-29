@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use crate::api::{ApiClient, LibraryItem, Me, PairingClaim, PairingInitiate};
+use crate::api::{ApiClient, LibraryItem, Me, PairingClaim, PairingInitiate, RunnerRecipe};
 use crate::auth;
 use crate::config::Settings;
 use crate::download::SystemSleeper;
@@ -125,6 +125,22 @@ pub async fn playtime_report(
 pub async fn playtime_start(state: State<'_, AppState>, game_id: String) -> Result<(), String> {
     state.playtime_start(&game_id);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn recipe_get(state: State<'_, AppState>, game_id: String) -> Result<RunnerRecipe, String> {
+    let client = state.client()?;
+    client.recipe(&game_id).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn record_compatibility(
+    state: State<'_, AppState>,
+    game_id: String,
+    compatibility: String,
+) -> Result<(), String> {
+    let client = state.client()?;
+    client.record_compatibility(&game_id, &compatibility).await.map_err(e)
 }
 
 #[tauri::command]

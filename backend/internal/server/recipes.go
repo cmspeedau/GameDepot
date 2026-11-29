@@ -66,6 +66,53 @@ func (s *Server) handleGameRecipe(c *gin.Context) {
 	})
 }
 
+// handleRecordCompatibility lets a paired client report the outcome of a real
+// launch attempt against a game's recipe. It updates the recipe's compatibility
+// field (creating a game-wide recipe if none exists yet).
+func (s *Server) handleRecordCompatibility(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"code": "bad_request", "message": "bad game id"}})
+		return
+	}
+	gameID := pgtype.UUID{Bytes: id, Valid: true}
+	compat := strings.TrimSpace(c.PostForm("compatibility"))
+	if compat == "" {
+		// also accept JSON body
+		var body struct {
+			Compatibility string `json:"compatibility"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		compat = strings.TrimSpace(body.Compatibility)
+	}
+	if compat == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"code": "bad_request", "message": "compatibility required"}})
+		return
+	}
+	existing, err := s.db.GetRunnerRecipeForGame(c.Request.Context(), gameID)
+	if err == nil {
+		_, err = s.db.UpdateRunnerRecipe(c.Request.Context(), db.UpdateRunnerRecipeParams{
+			ID:            existing.ID,
+			Profile:       existing.Profile,
+			Source:        existing.Source,
+			Compatibility: compat,
+		})
+	} else {
+		_, err = s.db.CreateRunnerRecipe(c.Request.Context(), db.CreateRunnerRecipeParams{
+			ID:            pgtype.UUID{Bytes: uuid.New(), Valid: true},
+			GameID:        gameID,
+			Profile:       []byte("{}"),
+			Source:        "client",
+			Compatibility: compat,
+		})
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "server_error", "message": "save failed"}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"gameId": id.String(), "compatibility": compat})
+}
+
 // RunnerProfile is the validated shape of a runner recipe's profile. It replaces
 // the previous unvalidated blob served to clients.
 type RunnerProfile struct {

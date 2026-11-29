@@ -97,6 +97,40 @@ pub struct LibraryItem {
     pub installed_version_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerProfile {
+    #[serde(default)]
+    pub runner: String,
+    #[serde(default)]
+    pub exe: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub runner_id: String,
+    #[serde(default)]
+    pub store_client: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerRecipe {
+    pub id: String,
+    pub game_id: String,
+    #[serde(default)]
+    pub version_id: String,
+    #[serde(default)]
+    pub profile: RunnerProfile,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub compatibility: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseInfo {
@@ -170,6 +204,8 @@ pub trait ApiClient: Send + Sync {
     async fn claim_pairing(&self, code: &str) -> Result<PairingClaim, ApiError>;
     async fn me(&self) -> Result<Me, ApiError>;
     async fn library(&self) -> Result<Vec<LibraryItem>, ApiError>;
+    async fn recipe(&self, game_id: &str) -> Result<RunnerRecipe, ApiError>;
+    async fn record_compatibility(&self, game_id: &str, compatibility: &str) -> Result<(), ApiError>;
     async fn release(&self, version_id: &str) -> Result<ReleaseInfo, ApiError>;
     async fn get_manifest(&self, digest: &str) -> Result<Vec<u8>, ApiError>;
     async fn get_object(&self, sha256: &str) -> Result<Vec<u8>, ApiError>;
@@ -275,6 +311,26 @@ impl ApiClient for HttpApiClient {
     async fn library(&self) -> Result<Vec<LibraryItem>, ApiError> {
         let rb = self.apply_auth(self.http.get(self.url("/api/v1/library")));
         self.send_json(rb).await
+    }
+
+    async fn recipe(&self, game_id: &str) -> Result<RunnerRecipe, ApiError> {
+        let rb = self.apply_auth(self.http.get(self.url(&format!("/api/v1/games/{game_id}/recipe"))));
+        self.send_json(rb).await
+    }
+
+    async fn record_compatibility(&self, game_id: &str, compatibility: &str) -> Result<(), ApiError> {
+        let rb = self.apply_auth(
+            self.http
+                .post(self.url(&format!("/api/v1/games/{game_id}/compatibility")))
+                .json(&serde_json::json!({ "compatibility": compatibility })),
+        );
+        let resp = rb.send().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.bytes().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+            return Err(parse_api_error(status.as_u16(), &body));
+        }
+        Ok(())
     }
 
     async fn release(&self, version_id: &str) -> Result<ReleaseInfo, ApiError> {

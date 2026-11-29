@@ -50,6 +50,8 @@ pub fn run() {
             commands::playtime_stop,
             commands::launch_game,
             commands::runner_discover,
+            commands::recipe_get,
+            commands::record_compatibility,
             commands::prefix_path_for,
             commands::prefix_size_for,
             commands::runner_install_ge_proton,
