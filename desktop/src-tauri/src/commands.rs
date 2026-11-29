@@ -97,15 +97,37 @@ pub async fn install_version(
 
 #[tauri::command]
 pub async fn launch_game(
+    state: State<'_, AppState>,
+    game_id: Option<String>,
     executable: String,
     args: Vec<String>,
     working_dir: Option<String>,
     env: std::collections::BTreeMap<String, String>,
 ) -> Result<u32, String> {
+    // Resolve the runner recipe (if any) and apply its profile on top of the
+    // caller-supplied launch spec. A missing recipe is not an error: the game
+    // simply launches with the provided defaults.
     let mut spec = crate::launch::LaunchSpec::new(executable);
     for a in args { spec = spec.arg(a); }
     if let Some(d) = working_dir { spec = spec.cwd(d); }
     for (k, v) in env { spec = spec.env(k, v); }
+
+    if let Some(gid) = game_id {
+        if let Ok(client) = state.client() {
+            if let Ok(recipe) = client.recipe(&gid).await {
+                for a in &recipe.profile.args {
+                    spec = spec.arg(a.clone());
+                }
+                if !recipe.profile.cwd.is_empty() {
+                    spec = spec.cwd(recipe.profile.cwd.clone());
+                }
+                for (k, v) in &recipe.profile.env {
+                    spec = spec.env(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
     crate::launch::spawn_detached(&spec).map_err(|e| e.to_string())
 }
 #[tauri::command]
