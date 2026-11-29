@@ -112,7 +112,13 @@ pub async fn launch_game(
     if let Some(d) = working_dir { spec = spec.cwd(d); }
     for (k, v) in env { spec = spec.env(k, v); }
 
-    if let Some(gid) = game_id {
+    // Capture recipe + connection info for the background compatibility report
+    // before we move `spec` into the spawn.
+    let recipe_game_id = game_id.clone();
+    let captured_url = state.settings().normalized_server_url().ok();
+    let captured_token = state.tokens.get();
+
+    if let Some(gid) = game_id.clone() {
         if let Ok(client) = state.client() {
             if let Ok(recipe) = client.recipe(&gid).await {
                 for a in &recipe.profile.args {
@@ -128,7 +134,34 @@ pub async fn launch_game(
         }
     }
 
-    crate::launch::spawn_detached(&spec).map_err(|e| e.to_string())
+    // Spawn the game and track its exit in a background task so we can record
+    // compatibility from a real attempt.
+    let mut child = crate::launch::build_command(&spec)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let pid = child.id();
+
+    if let Some(gid) = recipe_game_id {
+        let url = captured_url;
+        let token = captured_token;
+        tauri::async_runtime::spawn(async move {
+            let status = tokio::task::spawn_blocking(move || child.wait()).await;
+            let compat = match status {
+                Ok(Ok(s)) if s.success() => "works",
+                _ => "broken",
+            };
+            if let (Some(u), Some(t)) = (url, token) {
+                if let Ok(client) = crate::api::HttpApiClient::new(u, Some(t)) {
+                    let _ = client.record_compatibility(&gid, compat).await;
+                }
+            }
+        });
+    } else {
+        std::mem::forget(child);
+    }
+
+    Ok(pid)
 }
 #[tauri::command]
 pub async fn playtime_report(
