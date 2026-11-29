@@ -796,37 +796,43 @@
           <button class="modal-close" id="dl-close" aria-label="Close">✕</button>
         </div>
         <div class="modal-body">
-          <div class="dl-section">
-            <div class="dl-section-title">Up Next (1)</div>
-            <div class="dl-card">
-              <div class="dl-card-head">
-                <div class="dl-name">Aurora Drift</div>
-                <div class="dl-size">12.4 GiB</div>
-              </div>
-              <div class="dl-bar"><div class="dl-fill" style="width:62%"></div></div>
-              <div class="dl-meta">
-                <span>62% - 7.7 GiB / 12.4 GiB</span>
-                <span class="dl-speed">3.2 MiB/s</span>
-              </div>
-              <div class="dl-actions">
-                <button class="btn-ghost">Pause</button>
-                <button class="btn-ghost">Cancel</button>
+          <div class="dl-section" id="dl-upnext">
+            <div class="dl-section-title">Up Next (<span id="dl-upnext-count">1</span>)</div>
+            <div class="dl-list">
+              <div class="dl-card" data-game="Aurora Drift">
+                <div class="dl-card-head">
+                  <div class="dl-name">Aurora Drift</div>
+                  <div class="dl-size">12.4 GiB</div>
+                </div>
+                <div class="dl-bar"><div class="dl-fill" style="width:62%"></div></div>
+                <div class="dl-meta">
+                  <span>62% - 7.7 GiB / 12.4 GiB</span>
+                  <span class="dl-speed">3.2 MiB/s</span>
+                </div>
+                <div class="dl-actions">
+                  <button class="btn-ghost" data-move="unsched">Unschedule</button>
+                  <button class="btn-ghost">Pause</button>
+                  <button class="btn-ghost">Cancel</button>
+                </div>
               </div>
             </div>
           </div>
-          <div class="dl-section">
-            <div class="dl-section-title">Unscheduled (1)</div>
-            <div class="dl-card">
-              <div class="dl-card-head">
-                <div class="dl-name">Frostline</div>
-                <div class="dl-size">31.2 GiB</div>
-              </div>
-              <div class="dl-meta">
-                <span>Paused</span>
-              </div>
-              <div class="dl-actions">
-                <button class="btn-ghost">Resume</button>
-                <button class="btn-ghost">Remove</button>
+          <div class="dl-section" id="dl-unsched">
+            <div class="dl-section-title">Unscheduled (<span id="dl-unsched-count">1</span>)</div>
+            <div class="dl-list">
+              <div class="dl-card" data-game="Frostline">
+                <div class="dl-card-head">
+                  <div class="dl-name">Frostline</div>
+                  <div class="dl-size">31.2 GiB</div>
+                </div>
+                <div class="dl-meta">
+                  <span>Paused - not downloading</span>
+                </div>
+                <div class="dl-actions">
+                  <button class="btn-ghost" data-move="upnext">Schedule</button>
+                  <button class="btn-ghost">Resume</button>
+                  <button class="btn-ghost">Remove</button>
+                </div>
               </div>
             </div>
           </div>
@@ -1313,6 +1319,32 @@
     document.getElementById("dl-cancel").addEventListener("click", () => { dlModal.hidden = true; });
     dlModal.addEventListener("click", (e) => { if (e.target === dlModal) dlModal.hidden = true; });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dlModal.hidden) dlModal.hidden = true; });
+
+    function updateDlCounts() {
+      document.getElementById("dl-upnext-count").textContent = document.querySelectorAll("#dl-upnext .dl-card").length;
+      document.getElementById("dl-unsched-count").textContent = document.querySelectorAll("#dl-unsched .dl-card").length;
+    }
+    dlModal.querySelectorAll("[data-move]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const card = btn.closest(".dl-card");
+        const target = btn.dataset.move === "upnext" ? document.querySelector("#dl-upnext .dl-list") : document.querySelector("#dl-unsched .dl-list");
+        // update button label/action
+        if (btn.dataset.move === "upnext") {
+          btn.textContent = "Unschedule";
+          btn.dataset.move = "unsched";
+          // reactivate progress visuals
+          const meta = card.querySelector(".dl-meta span");
+          if (meta) meta.textContent = "62% - 7.7 GiB / 12.4 GiB";
+        } else {
+          btn.textContent = "Schedule";
+          btn.dataset.move = "upnext";
+          const meta = card.querySelector(".dl-meta span");
+          if (meta) meta.textContent = "Paused - not downloading";
+        }
+        target.appendChild(card);
+        updateDlCounts();
+      });
+    });
 
     // Library wiring
     document.querySelectorAll(".collections-bar button[data-filter]").forEach(b => {
