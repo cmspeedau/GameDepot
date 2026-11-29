@@ -12,7 +12,7 @@
         <a data-nav href="/dashboard/releases/new" class="nav-tab"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>Publish</a>
         <a data-nav href="/dashboard/libraries" class="nav-tab"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Libraries</a>
         {{if .StoresEnabled}}<a data-nav href="/dashboard/stores" class="nav-tab"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>Discovery</a>{{end}}
-        <a data-nav href="/dashboard/users" class="nav-tab"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/></svg>Users</a>
+        <a data-nav href="/dashboard/users" class="nav-tab"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/></svg>User settings</a>
         <a data-nav href="/dashboard/clients" class="nav-tab"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Clients</a>
         {{end}}
       </div>
@@ -25,7 +25,7 @@
           <div id="user-dropdown" class="hidden absolute right-0 mt-2 w-48 rounded-lg border border-zinc-800 bg-zinc-900/95 backdrop-blur shadow-xl shadow-black/40 py-1 z-50">
             <a href="/dashboard" class="block px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors">Dashboard</a>
             {{if .IsAdmin}}
-            <a href="/dashboard/users" class="block px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors">Users</a>
+            <a href="/dashboard/users" class="block px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors">User settings</a>
             {{if .StoresEnabled}}<a href="/dashboard/stores" class="block px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors">Discovery</a>{{end}}
             <a href="/dashboard/clients" class="block px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors">Clients</a>
             {{end}}

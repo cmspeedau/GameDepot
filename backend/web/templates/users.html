@@ -10,7 +10,7 @@
 <body class="min-h-screen bg-zinc-950 text-zinc-100">
   {{template "nav" .}}
   <main class="mx-auto max-w-3xl px-6 py-8">
-    <h1 class="text-xl font-semibold mb-4">Users</h1>
+    <h1 class="text-xl font-semibold mb-4">User settings</h1>
     {{template "flash" .}}
     <table class="w-full text-sm">
       <thead><tr class="text-left text-zinc-400"><th class="py-2">Username</th><th>Admin</th><th>Disabled</th><th>Actions</th></tr></thead>
@@ -36,6 +36,11 @@
       {{end}}
       </tbody>
     </table>
+
+  <div class="mt-6 flex gap-3 text-sm">
+    <a href="/dashboard/clients" class="text-lime-400 hover:underline">Paired clients</a>
+    <a href="/dashboard/sessions" class="text-lime-400 hover:underline">Active sessions</a>
+  </div>
   </main>
 </body>
 </html>
