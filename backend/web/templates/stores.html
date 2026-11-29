@@ -9,25 +9,33 @@
 </head>
 <body class="min-h-screen bg-zinc-950 text-zinc-100">
   {{template "nav" .}}
-  <main class="mx-auto max-w-3xl px-6 py-8">
-    <h1 class="text-xl font-semibold mb-4">Store accounts</h1>
+  <main class="mx-auto max-w-5xl px-6 py-8">
+    <h1 class="text-xl font-semibold mb-4">Catalog discovery</h1>
     {{template "flash" .}}
+    <p class="text-sm text-zinc-400 mb-6">Discover owned products and review their metadata before adding them. Discovery never publishes or downloads content by itself.</p>
 
-    <h2 class="text-lg mb-2">Connected</h2>
+    <div class="flex gap-2 flex-wrap mb-4" role="tablist" aria-label="Stores">
+      <a href="#gog" class="store-tab">GOG</a>
+      <a href="#epic" class="store-tab">Epic Games Store</a>
+      <a href="#ubisoft" class="store-tab">Ubisoft Connect</a>
+    </div>
+
+    <h2 class="text-lg mb-2">Connected accounts</h2>
     {{if .Connections}}
-    <table class="w-full text-sm mb-6">
-      <thead><tr class="text-left text-zinc-400"><th class="py-2">Provider</th><th>Account</th><th>Status</th><th>Token expires</th><th>Updated</th><th></th></tr></thead>
-      <tbody>
-      {{range .Connections}}
+    <div class="mb-6 overflow-x-auto rounded-lg border border-zinc-800">
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-zinc-400 bg-zinc-900/60"><th class="py-2 px-3">Provider</th><th class="px-3">Account</th><th class="px-3">Status</th><th class="px-3">Token expires</th><th class="px-3">Updated</th><th class="px-3"></th></tr></thead>
+        <tbody>
+        {{range .Connections}}
         <tr class="border-t border-zinc-800">
-          <td class="py-2 capitalize">{{.Provider}}</td>
-          <td>{{.Account}}</td>
-          <td>
+          <td class="py-2 px-3 capitalize">{{.Provider}}</td>
+          <td class="px-3">{{.Account}}</td>
+          <td class="px-3">
             {{if .NeedsReauth}}<span class="text-amber-400">needs sign-in</span>{{else}}<span class="text-emerald-400">active</span>{{end}}
           </td>
-          <td class="text-zinc-400">{{if .ExpiresAt}}{{.ExpiresAt}}{{else}}-{{end}}</td>
-          <td class="text-zinc-400">{{.UpdatedAt}}</td>
-          <td class="text-right">
+          <td class="px-3 text-zinc-400">{{if .ExpiresAt}}{{.ExpiresAt}}{{else}}-{{end}}</td>
+          <td class="px-3 text-zinc-400">{{.UpdatedAt}}</td>
+          <td class="px-3 text-right">
             <form method="post" action="/dashboard/stores/connection/{{.ID}}/disconnect"
                   onsubmit="return confirm('Disconnect this account? Stored tokens are deleted.')">
               <input type="hidden" name="_csrf" value="{{$.CSRF}}">
@@ -35,74 +43,86 @@
             </form>
           </td>
         </tr>
-      {{end}}
-      </tbody>
-    </table>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
     {{else}}
     <p class="text-sm text-zinc-500 mb-4">No store accounts yet.</p>
     {{end}}
 
-    <h2 class="text-lg mb-2">Connect GOG</h2>
-    <ol class="list-decimal ml-5 text-sm text-zinc-400 mb-3 space-y-1">
-      <li>Open <a class="text-lime-400 underline" href="{{.AuthorizeURL}}" target="_blank" rel="noopener">the GOG sign-in page</a> in a new tab and sign in.</li>
-      <li>GOG lands on an <span class="font-mono">embed.gog.com/on_login_success</span> page. GOG only accepts that
-        redirect for this client, so there is nothing to click: copy the address bar, or just the <span class="font-mono">code=</span> value.</li>
-      <li>Paste it below. The code works once; the token pair is stored encrypted at rest.</li>
-    </ol>
-    <form method="post" action="/dashboard/stores/gog/connect" class="flex gap-2 mb-8">
-      <input type="hidden" name="_csrf" value="{{.CSRF}}">
-      <input name="code" placeholder="code from the embed.gog.com page"
-             class="flex-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 font-mono text-sm transition focus:border-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/30">
-      <button class="rounded-lg bg-lime-600 px-4 py-2 text-sm font-medium shadow-sm transition hover:bg-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/40">Connect</button>
-    </form>
+    <section id="gog" class="mb-8 scroll-mt-20">
+      <h2 class="text-lg mb-2">GOG</h2>
+      <div class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 mb-3">
+        <ol class="list-decimal ml-5 text-sm text-zinc-400 mb-3 space-y-1">
+          <li>Open <a class="text-lime-400 underline" href="{{.AuthorizeURL}}" target="_blank" rel="noopener">the GOG sign-in page</a> in a new tab and sign in.</li>
+          <li>GOG lands on an <span class="font-mono">embed.gog.com/on_login_success</span> page. Copy the address bar, or just the <span class="font-mono">code=</span> value.</li>
+          <li>Paste it below. The code works once; the token pair is stored encrypted at rest.</li>
+        </ol>
+        <form method="post" action="/dashboard/stores/gog/connect" class="flex gap-2">
+          <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+          <input name="code" placeholder="code from the embed.gog.com page"
+                 class="flex-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 font-mono text-sm transition focus:border-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/30">
+          <button class="rounded-lg bg-lime-600 px-4 py-2 text-sm font-medium shadow-sm transition hover:bg-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/40">Connect</button>
+        </form>
+      </div>
+      <h3 class="text-sm font-medium text-zinc-300 mb-2">GOG library</h3>
+      <div id="gog-library" class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4"
+           hx-get="/dashboard/stores/gog/library"
+           hx-trigger="load"
+           hx-swap="innerHTML">
+        <p class="text-sm text-zinc-500">Loading&hellip;</p>
+      </div>
+    </section>
 
-    <h2 class="text-lg mb-2">GOG library</h2>
-    <div id="gog-library" class="mb-4"
-         hx-get="/dashboard/stores/gog/library"
-         hx-trigger="load"
-         hx-swap="innerHTML">
-      <p class="text-sm text-zinc-500">Loading&hellip;</p>
-    </div>
+    <section id="epic" class="mb-8 scroll-mt-20">
+      <h2 class="text-lg mb-2">Epic Games Store</h2>
+      <div class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 mb-3">
+        <ol class="list-decimal ml-5 text-sm text-zinc-400 mb-3 space-y-1">
+          <li>Open <a class="text-lime-400 underline" href="{{.EpicAuthorizeURL}}" target="_blank" rel="noopener">the Epic sign-in page</a> in a new tab and sign in.</li>
+          <li>Epic shows a small JSON document at <span class="font-mono">/id/api/redirect</span>. Select all of it and copy; pasting just the <span class="font-mono">code</span> value or the address also works.</li>
+          <li>Epic is connected and its builds are acquired through the same ingest path as GOG.</li>
+        </ol>
+        <form method="post" action="/dashboard/stores/epic/connect" class="flex gap-2">
+          <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+          <input name="code" placeholder="the code or the whole JSON page"
+                 class="flex-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 font-mono text-sm transition focus:border-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/30">
+          <button class="rounded-lg bg-lime-600 px-4 py-2 text-sm font-medium shadow-sm transition hover:bg-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/40">Connect</button>
+        </form>
+      </div>
+      <h3 class="text-sm font-medium text-zinc-300 mb-2">Epic library</h3>
+      <div id="epic-library" class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4"
+           hx-get="/dashboard/stores/epic/library"
+           hx-trigger="load"
+           hx-swap="innerHTML">
+        <p class="text-sm text-zinc-500">Loading&hellip;</p>
+      </div>
+    </section>
 
-    <h2 class="text-lg mb-2">Connect Epic</h2>
-    <ol class="list-decimal ml-5 text-sm text-zinc-400 mb-3 space-y-1">
-      <li>Open <a class="text-lime-400 underline" href="{{.EpicAuthorizeURL}}" target="_blank" rel="noopener">the Epic sign-in page</a> in a new tab and sign in.</li>
-      <li>Epic shows a small JSON document at <span class="font-mono">/id/api/redirect</span>. Select all of it and copy;
-        pasting just the <span class="font-mono">code</span> value or the address also works.</li>
-      <li>Epic is connected and its builds are acquired through the same ingest path as GOG.</li>
-    </ol>
-    <form method="post" action="/dashboard/stores/epic/connect" class="flex gap-2 mb-8">
-      <input type="hidden" name="_csrf" value="{{.CSRF}}">
-      <input name="code" placeholder="the code or the whole JSON page"
-             class="flex-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 font-mono text-sm transition focus:border-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/30">
-      <button class="rounded-lg bg-lime-600 px-4 py-2 text-sm font-medium shadow-sm transition hover:bg-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/40">Connect</button>
-    </form>
-
-    <h2 class="text-lg mb-2">Epic library</h2>
-    <div id="epic-library"
-         hx-get="/dashboard/stores/epic/library"
-         hx-trigger="load"
-         hx-swap="innerHTML">
-      <p class="text-sm text-zinc-500">Loading&hellip;</p>
-    </div>
-
-    <h2 class="text-lg mb-2">Connect Ubisoft</h2>
-    <form method="post" action="/dashboard/stores/ubisoft/connect" class="flex gap-2 mb-8">
-      <input type="hidden" name="_csrf" value="{{.CSRF}}">
-      <input name="email" placeholder="email"
-             class="flex-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 font-mono text-sm transition focus:border-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/30">
-      <input name="password" type="password" placeholder="password"
-             class="flex-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 font-mono text-sm transition focus:border-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/30">
-      <button class="rounded-lg bg-lime-600 px-4 py-2 text-sm font-medium shadow-sm transition hover:bg-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/40">Connect</button>
-    </form>
-
-    <h2 class="text-lg mb-2">Ubisoft library</h2>
-    <div id="ubisoft-library"
-         hx-get="/dashboard/stores/ubisoft/library"
-         hx-trigger="load"
-         hx-swap="innerHTML">
-      <p class="text-sm text-zinc-500">Loading&hellip;</p>
-    </div>
+    <section id="ubisoft" class="mb-8 scroll-mt-20">
+      <h2 class="text-lg mb-2">Ubisoft Connect</h2>
+      <div class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 mb-3">
+        <form method="post" action="/dashboard/stores/ubisoft/connect" class="flex gap-2">
+          <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+          <input name="email" placeholder="email"
+                 class="flex-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 font-mono text-sm transition focus:border-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/30">
+          <input name="password" type="password" placeholder="password"
+                 class="flex-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 font-mono text-sm transition focus:border-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/30">
+          <button class="rounded-lg bg-lime-600 px-4 py-2 text-sm font-medium shadow-sm transition hover:bg-lime-500 focus:outline-none focus:ring-2 focus:ring-lime-500/40">Connect</button>
+        </form>
+      </div>
+      <h3 class="text-sm font-medium text-zinc-300 mb-2">Ubisoft library</h3>
+      <div id="ubisoft-library" class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4"
+           hx-get="/dashboard/stores/ubisoft/library"
+           hx-trigger="load"
+           hx-swap="innerHTML">
+        <p class="text-sm text-zinc-500">Loading&hellip;</p>
+      </div>
+    </section>
   </main>
+  <style>
+    .store-tab { display:inline-flex; align-items:center; padding:0.375rem 0.75rem; border-radius:0.5rem; color:#a1a1aa; font-size:0.875rem; font-weight:500; background:#27272a; border:1px solid #3f3f46; transition:color .15s,border-color .15s; }
+    .store-tab:hover { color:#f4f4f5; border-color:#84cc16; }
+  </style>
 </body>
 </html>
