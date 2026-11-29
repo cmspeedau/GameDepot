@@ -5,7 +5,8 @@ compatibility target and no upstream to match, so the order below is the whole p
 
 Status: `[x]` done, `[ ]` not started, `[~]` in progress.
 
-Only phase 0 is done. Everything else is a target.
+Phases 0 through 6 are substantially complete; phase 7 (breadth) is in progress.
+Phase 1 has one remaining item (admin list pagination and search).
 
 ## Phase 0: foundations
 
@@ -28,9 +29,9 @@ and in which order.
 - [x] goose migrations for the first schema, applied by a `migrate` subcommand and on
       boot in development.
 - [x] sqlc setup and the first query set for users, sessions and settings.
-- [~] Dashboard shell: layout, navigation, Tailwind pipeline, vendored HTMX, flash
-      messages, error pages. Tailwind and HTMX are wired; layout, navigation, flash and
-      error pages are still to come.
+- [x] Dashboard shell: layout, navigation, Tailwind pipeline, vendored HTMX, flash
+      messages, error pages. Navigation now carries icons and a lime accent; admin list
+      pagination and search remain (see phase 3).
 - [x] Setup and sign-in pages rendering, wired to working handlers.
 - [x] `desktop/` Tauri 2 project with Vue 3, Vite and a window that builds. shadcn-vue
       and Tailwind v4 arrive with the UI work.
@@ -210,18 +211,17 @@ backup.
       and the ingest route rejects it before starting a task.
       Follow-ups: one end-to-end ingest with an operator's own GOG account, which is the
       step secure_link needs a credential for, and confirming Mac launch entries on it.
-      Ubisoft is in progress. Done, with 25 tests: the install-manifest decode (a fixed
-      356-byte header, framing sniffed from magic across zstd, gzip, zlib and raw
-      deflate, a candidate accepted only when it yields chunks that carry files) and the
-      download plan (required chunks plus the wanted language, absolute and traversal
-      paths refused, the empirical slice-directory derivation pinned by worked example,
-      all-zero offsets read as sequential, shared slices fetched once). Remaining: the
-      demux socket client, session auth, and the configuration-YAML launch documents.
-- [ ] Runner recipes made real (ADR-0012). The table and `GET /api/v1/games/{id}/recipe`
-      already exist, and nothing uses them: define the `profile` shape on the server
-      instead of serving an unvalidated blob, give admins a create/edit form on the game
-      page, have the desktop read the recipe before it launches, and record
-      `compatibility` from a real attempt rather than leaving everything `untested`.
+      Ubisoft: ownership discovery and session auth are done. Acquisition into the depot
+      is no longer planned: Ubisoft titles register as `store_client` games whose runner
+      recipe points at the Ubisoft Connect client, so the demux socket client and the
+      download path are out of scope. Remaining: configuration-YAML launch documents and
+      an end-to-end registration check against a live account.
+- [~] Runner recipes made real (ADR-0012). The `profile` shape is now validated on the
+      server (`RunnerProfile`: direct/umu/store_client, exe, args, env, cwd, runnerId,
+      storeClient), with an admin create/edit/delete form on the game page and a
+      compatibility recording endpoint. Desktop fetches the recipe before launch and
+      applies its profile, and records `works`/`broken` from the process exit. Remaining:
+      live verification of a real launch and compatibility recording end to end.
 - [ ] Metadata providers with a manual fallback.
 - [ ] Cache node for LAN and offline use (see below).
 
