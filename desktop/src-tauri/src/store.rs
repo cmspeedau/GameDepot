@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection};
@@ -20,6 +20,12 @@ pub enum StoreError {
     Sql(#[from] rusqlite::Error),
     #[error("store poisoned")]
     Poisoned,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstalledGame {
+    pub version_id: String,
+    pub dest: PathBuf,
 }
 
 impl StoreError {
@@ -205,13 +211,22 @@ impl Store {
     }
 
     pub fn installed_version_for_game(&self, game_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(self.installed_game(game_id)?.map(|g| g.version_id))
+    }
+
+    /// The most recently completed install for a game, with the directory its files
+    /// were written to. Incomplete installs are not launchable and are skipped.
+    pub fn installed_game(&self, game_id: &str) -> Result<Option<InstalledGame>, StoreError> {
         let guard = self.c()?;
         let mut stmt = guard.prepare(
-            "SELECT version_id FROM installed_version WHERE game_id=?1 AND completed_at IS NOT NULL ORDER BY completed_at DESC LIMIT 1",
+            "SELECT version_id, dest FROM installed_version WHERE game_id=?1 AND completed_at IS NOT NULL ORDER BY completed_at DESC, rowid DESC LIMIT 1",
         )?;
         let mut rows = stmt.query(params![game_id])?;
         match rows.next()? {
-            Some(r) => Ok(Some(r.get(0)?)),
+            Some(r) => Ok(Some(InstalledGame {
+                version_id: r.get(0)?,
+                dest: PathBuf::from(r.get::<_, String>(1)?),
+            })),
             None => Ok(None),
         }
     }
@@ -308,5 +323,32 @@ mod tests {
         s.uninstall("v1").unwrap();
         assert!(s.pending_objects("v1").unwrap().is_empty());
         assert_eq!(s.installed_version_for_game("g1").unwrap(), None);
+    }
+
+    #[test]
+    fn installed_game_returns_latest_complete_install_and_dest() {
+        let s = Store::in_memory().unwrap();
+        assert_eq!(s.installed_game("g1").unwrap(), None);
+
+        s.prepare_version("v1", "g1", "d1", "/lib/v1", &[], &[]).unwrap();
+        assert_eq!(
+            s.installed_game("g1").unwrap(),
+            None,
+            "an incomplete install is not launchable"
+        );
+
+        // Two completed installs in the same second: the newer row wins.
+        s.mark_complete("v1").unwrap();
+        s.prepare_version("v2", "g1", "d2", "/lib/v2", &[], &[]).unwrap();
+        s.mark_complete("v2").unwrap();
+
+        let got = s.installed_game("g1").unwrap().unwrap();
+        assert_eq!(got.version_id, "v2");
+        assert_eq!(got.dest, PathBuf::from("/lib/v2"));
+        assert_eq!(
+            s.installed_version_for_game("g1").unwrap().as_deref(),
+            Some("v2")
+        );
+        assert_eq!(s.installed_game("other").unwrap(), None);
     }
 }

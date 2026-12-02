@@ -97,6 +97,21 @@ pub struct LibraryItem {
     pub installed_version_id: Option<String>,
 }
 
+/// One published version of a game, as listed by `GET /api/v1/games/:id/versions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameVersion {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub total_size: i64,
+    #[serde(default)]
+    pub released_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerProfile {
@@ -204,6 +219,7 @@ pub trait ApiClient: Send + Sync {
     async fn claim_pairing(&self, code: &str) -> Result<PairingClaim, ApiError>;
     async fn me(&self) -> Result<Me, ApiError>;
     async fn library(&self) -> Result<Vec<LibraryItem>, ApiError>;
+    async fn game_versions(&self, game_id: &str) -> Result<Vec<GameVersion>, ApiError>;
     async fn recipe(&self, game_id: &str) -> Result<RunnerRecipe, ApiError>;
     async fn report_install(&self, game_id: &str, version_id: &str) -> Result<(), ApiError>;
     async fn record_compatibility(&self, game_id: &str, compatibility: &str) -> Result<(), ApiError>;
@@ -311,6 +327,14 @@ impl ApiClient for HttpApiClient {
 
     async fn library(&self) -> Result<Vec<LibraryItem>, ApiError> {
         let rb = self.apply_auth(self.http.get(self.url("/api/v1/library")));
+        self.send_json(rb).await
+    }
+
+    async fn game_versions(&self, game_id: &str) -> Result<Vec<GameVersion>, ApiError> {
+        let rb = self.apply_auth(
+            self.http
+                .get(self.url(&format!("/api/v1/games/{game_id}/versions"))),
+        );
         self.send_json(rb).await
     }
 

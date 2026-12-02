@@ -74,12 +74,35 @@ pub async fn install_version(
     game_id: String,
     version_id: String,
 ) -> Result<InstallReport, String> {
+    install(&state, &game_id, &version_id).await
+}
+
+/// Install the newest published version of a game. v1 treats the newest release as
+/// the one to play; a platform picker arrives with the library filters.
+#[tauri::command]
+pub async fn install_game(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<InstallReport, String> {
+    let versions = state.client()?.game_versions(&game_id).await.map_err(e)?;
+    let latest = versions
+        .into_iter()
+        .max_by(|a, b| a.released_at.cmp(&b.released_at).then(a.id.cmp(&b.id)))
+        .ok_or_else(|| "no versions have been published for this game".to_string())?;
+    install(&state, &game_id, &latest.id).await
+}
+
+async fn install(
+    state: &AppState,
+    game_id: &str,
+    version_id: &str,
+) -> Result<InstallReport, String> {
     let settings = state.settings();
     let root = state
         .db_path
         .parent()
         .ok_or_else(|| "no state root".to_string())?;
-    let dest = settings.download_dir.join(&game_id);
+    let dest = settings.download_dir.join(game_id);
 
     let installer = Installer {
         client: Arc::new(state.client()?),
@@ -90,16 +113,77 @@ pub async fn install_version(
         sleeper: Arc::new(SystemSleeper),
     };
     let report = installer
-        .install_version(&game_id, &version_id, &dest)
+        .install_version(game_id, version_id, &dest)
         .await
         .map_err(e)?;
 
     // Sync the install back to the server so the library reflects it.
     if let Ok(client) = state.client() {
-        let _ = client.report_install(&game_id, &version_id).await;
+        let _ = client.report_install(game_id, version_id).await;
     }
 
     Ok(report)
+}
+
+/// Launch the installed version of a game using its runner recipe. The recipe decides
+/// the executable, arguments, environment and runner (native or umu); the install
+/// directory supplies the files. Compatibility and playtime are recorded when the
+/// process exits, so a launch that crashes is reported as broken.
+#[tauri::command]
+pub async fn launch_installed(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<u32, String> {
+    let installed = state
+        .store
+        .installed_game(&game_id)
+        .map_err(e)?
+        .ok_or_else(|| "this game is not installed".to_string())?;
+
+    let profile = state.client()?.recipe(&game_id).await.map_err(e)?.profile;
+    let prefix = prefix::prefix_path(&game_id, "default").map_err(e)?;
+    let proton = runner::discover_proton_builds()
+        .into_iter()
+        .next()
+        .map(|build| build.path);
+
+    let spec = crate::launch::recipe_launch_spec(
+        &profile,
+        &installed.dest,
+        &game_id,
+        runner::discover_umu(),
+        proton,
+        prefix,
+    )
+    .map_err(e)?;
+
+    let mut child = crate::launch::build_command(&spec)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let pid = child.id();
+
+    let started = std::time::Instant::now();
+    let captured_url = state.settings().normalized_server_url().ok();
+    let captured_token = state.tokens.get();
+    let gid = game_id.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let status = tokio::task::spawn_blocking(move || child.wait()).await;
+        let seconds = started.elapsed().as_secs().clamp(1, 31_536_000);
+        let compat = match status {
+            Ok(Ok(s)) if s.success() => "works",
+            _ => "broken",
+        };
+        if let (Some(url), Some(token)) = (captured_url, captured_token) {
+            if let Ok(client) = crate::api::HttpApiClient::new(url, Some(token)) {
+                let _ = client.record_compatibility(&gid, compat).await;
+                let _ = client.post_playtime(&gid, seconds).await;
+            }
+        }
+    });
+
+    Ok(pid)
 }
 
 #[tauri::command]

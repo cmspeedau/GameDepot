@@ -113,7 +113,8 @@ integrity check passes on a fresh publish.
       session (and OS keyring) has not exercised it.
 - [x] Tauri command and state layer. `AppState` (mutex-guarded SQLite store, settings,
       keyring) is managed and exposed via `settings_get/set`, `pair_*`, `signed_in`,
-      `sign_out`, `library_list`, `install_version`, `playtime_report`.
+      `sign_out`, `library_list`, `install_version`, `install_game`,
+      `launch_installed`, `playtime_report`.
 - [~] Library fetch with local install state in SQLite. The install store (`store.rs`)
       and the API client (`api.rs`, `ApiClient` trait over reqwest) are built; the store
       is fully tested, the reqwest transport compiles but is exercised only against a
@@ -132,8 +133,13 @@ integrity check passes on a fresh publish.
       skipped, a differing one is overwritten. Tested.
 - [~] Launch: process spawn, environment, working directory, exit status. `launch.rs`
       spawns via execve with an args array (no shell), applies env and cwd, captures exit
-      status and output, and detaches for real games. Tested against real processes; wiring
-      to a downloaded install and running-game tracking is next.
+      status and output, and detaches for real games. The library Play button now installs
+      the newest published version or launches an installed one: `recipe_launch_spec`
+      resolves the recipe executable and working directory inside the install directory
+      (refusing traversal), applies args and env, and wraps `umu` titles through a
+      discovered umu-launcher and Proton build. `launch_installed` records compatibility
+      and playtime when the process exits. `store_client` recipes are refused with an
+      honest message until v2. Remaining: a live run of an installed game.
 - [~] Playtime reporting. `playtime.rs` accumulates per-session seconds with an
       injectable clock and reports deltas through `ApiClient::post_playtime`, clamped
       to the server's accepted range; `report_session` tested with a mock client. The

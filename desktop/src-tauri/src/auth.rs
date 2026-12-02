@@ -124,6 +124,18 @@ mod tests {
         async fn library(&self) -> Result<Vec<LibraryItem>, ApiError> {
             unreachable!()
         }
+        async fn game_versions(&self, _g: &str) -> Result<Vec<crate::api::GameVersion>, ApiError> {
+            unreachable!()
+        }
+        async fn recipe(&self, _g: &str) -> Result<crate::api::RunnerRecipe, ApiError> {
+            unreachable!()
+        }
+        async fn report_install(&self, _g: &str, _v: &str) -> Result<(), ApiError> {
+            unreachable!()
+        }
+        async fn record_compatibility(&self, _g: &str, _c: &str) -> Result<(), ApiError> {
+            unreachable!()
+        }
         async fn release(&self, _v: &str) -> Result<ReleaseInfo, ApiError> {
             unreachable!()
         }

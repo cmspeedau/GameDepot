@@ -45,6 +45,8 @@ pub fn run() {
             commands::signed_in,
             commands::library_list,
             commands::install_version,
+            commands::install_game,
+            commands::launch_installed,
             commands::playtime_report,
             commands::playtime_start,
             commands::playtime_stop,

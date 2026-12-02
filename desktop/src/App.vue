@@ -11,6 +11,7 @@ type LibraryItem = {
   installedVersionId: string | null;
 };
 type PairingInitiate = { code: string; expiresAt: string };
+type InstallReport = { files: string[]; bytes: number; skipped: string[] };
 type RootInfo = { label: string; path: string; recursive: boolean; exists: boolean };
 type SaveVersion = {
   id: string;
@@ -35,6 +36,8 @@ const library = ref<LibraryItem[]>([]);
 const pairCode = ref("");
 const busy = ref(false);
 const error = ref("");
+const notice = ref("");
+const busyGame = ref("");
 
 const search = ref("");
 const filter = ref("all");
@@ -135,9 +138,44 @@ const filtered = () => {
 function initials(name: string) {
   return name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 }
-function playGame(name: string) {
-  // eslint-disable-next-line no-alert
-  alert("play " + name);
+function playGame(g: LibraryItem) {
+  if (busyGame.value) return;
+  busyGame.value = g.id;
+  error.value = "";
+  notice.value = "";
+  void runGameAction(g).finally(() => {
+    busyGame.value = "";
+  });
+}
+
+async function runGameAction(g: LibraryItem) {
+  try {
+    if (g.installedVersionId) {
+      await invoke<number>("launch_installed", { gameId: g.id });
+      notice.value = `Launched ${g.name}. Playtime and compatibility are recorded when it exits.`;
+      return;
+    }
+    const report = await invoke<InstallReport>("install_game", { gameId: g.id });
+    notice.value = `Installed ${g.name}: ${report.files.length} files written, ${report.skipped.length} already present.`;
+    await refresh();
+  } catch (e) {
+    error.value = String(e);
+  }
+}
+
+function actionLabel(g: LibraryItem) {
+  if (busyGame.value === g.id) return g.installedVersionId ? "Launching…" : "Installing…";
+  return g.installedVersionId ? "Play" : "Install";
+}
+
+function playSelected() {
+  const g = selectedGame();
+  if (g) playGame(g);
+}
+
+function selectedLabel() {
+  const g = selectedGame();
+  return g ? actionLabel(g) : "Install";
 }
 
 function selectGame(id: string) {
@@ -229,6 +267,7 @@ onMounted(async () => {
           </div>
 
           <div v-if="error" class="empty" style="color:#e07070">{{ error }}</div>
+          <div v-if="notice" class="empty" style="color:#cff116">{{ notice }}</div>
 
           <div v-if="viewMode === 'grid'" class="grid">
             <article v-for="g in filtered()" :key="g.id" class="card" @click="selectGame(g.id)">
@@ -241,7 +280,7 @@ onMounted(async () => {
                 <div class="card-title">{{ g.name }}</div>
                 <div class="card-meta">{{ g.summary || 'No description' }}</div>
                 <div class="card-actions">
-                  <button class="btn-play" @click.stop="playGame(g.name)">{{ g.installedVersionId ? 'Play' : 'Install' }}</button>
+                  <button class="btn-play" :disabled="busyGame !== ''" @click.stop="playGame(g)">{{ actionLabel(g) }}</button>
                 </div>
               </div>
             </article>
@@ -258,7 +297,7 @@ onMounted(async () => {
                 <div class="meta">{{ g.summary || 'No description' }}</div>
               </div>
               <span class="badge" :class="g.installedVersionId ? 'ok' : 'warn'">{{ g.installedVersionId ? 'Installed' : 'Not installed' }}</span>
-              <button class="btn-play" @click.stop="playGame(g.name)">{{ g.installedVersionId ? 'Play' : 'Install' }}</button>
+              <button class="btn-play" :disabled="busyGame !== ''" @click.stop="playGame(g)">{{ actionLabel(g) }}</button>
             </div>
           </div>
 
@@ -287,7 +326,7 @@ onMounted(async () => {
             </div>
             <div class="modal-footer">
               <button class="btn-ghost" @click="gameDetailOpen = false">Close</button>
-              <button class="btn-play">{{ selectedGame()?.installedVersionId ? 'Play' : 'Install' }}</button>
+              <button class="btn-play" :disabled="busyGame !== '' || !selectedGame()" @click="playSelected">{{ selectedLabel() }}</button>
             </div>
           </div>
         </div>
@@ -442,6 +481,7 @@ onMounted(async () => {
 .card-actions { display: flex; gap: 6px; margin-top: 8px; }
 .btn-play { background: #cff116; color: #1a1d1e; border: none; padding: 4px 12px; border-radius: 3px; font-size: 12px; font-weight: 600; flex: 1; box-shadow: 0 0 0 1px rgba(207,241,22,0.25), 0 2px 8px rgba(207,241,22,0.15); cursor: pointer; }
 .btn-play:hover { background: #96a921; color: #fff; }
+.btn-play:disabled { opacity: 0.55; cursor: default; }
 .btn-ghost { background: none; border: 1px solid #1a1d1e; color: #8a9399; padding: 4px 8px; border-radius: 3px; font-size: 12px; cursor: pointer; }
 .btn-ghost:hover { color: #d6dee2; border-color: #96a921; }
 .btn-primary { background: #cff116; color: #1a1d1e; border: none; padding: 6px 12px; border-radius: 3px; font-size: 13px; font-weight: 600; cursor: pointer; }
