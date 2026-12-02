@@ -229,6 +229,15 @@ backup.
       and the ingest route rejects it before starting a task.
       Follow-ups: one end-to-end ingest with an operator's own GOG account, which is the
       step secure_link needs a credential for, and confirming Mac launch entries on it.
+      Epic: the adapter resolves an entitled library (cursor paging, runtime and Fab
+      filtering, catalog titles, per-product platforms from the account's own records),
+      exchanges the pasted redirect JSON for launcher tokens with refresh rotation, and
+      acquires a build by downloading and decoding the binary install manifest before
+      streaming its chunk extents from the CDN into staging. The dashboard now offers
+      per-product ingest (platform from the account's records, optional force) through
+      the same task and depot path as GOG, behind product-id validation. Remaining: a
+      live ingest with an operator's own Epic account, where the claims in a real
+      manifest are checked against the files it stages.
       Ubisoft: ownership discovery and session auth are done. Acquisition into the depot
       is no longer planned: Ubisoft titles register as `store_client` games whose runner
       recipe points at the Ubisoft Connect client, so the demux socket client and the

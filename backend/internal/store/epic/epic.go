@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -302,6 +303,60 @@ type Item struct {
 // gameEntitlementTypes are the entitlement types that read as titles.
 var gameEntitlementTypes = map[string]bool{"EXECUTABLE": true, "BASE_GAME": true, "ADDON": true}
 
+// epicProductIDPattern matches the <namespace>/<catalogItemId> pair acquisition needs.
+var epicProductIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+
+// ValidProductID guards a product id before it reaches a request query. Epic ids are
+// opaque hex hashes, but the check stays shape-based so a differently shaped id is not
+// rejected without evidence; it only rules out empty parts, extra separators and
+// traversal.
+func ValidProductID(value string) bool {
+	v := strings.TrimSpace(value)
+	return !strings.Contains(v, "..") && epicProductIDPattern.MatchString(v)
+}
+
+// canonicalPlatform maps Epic's platform label onto this project's key. Unknown labels
+// are dropped rather than shown as the raw provider spelling.
+func canonicalPlatform(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "windows":
+		return "windows"
+	case "mac", "macos", "osx":
+		return "macos"
+	case "linux":
+		return "linux"
+	default:
+		return ""
+	}
+}
+
+// platformsFor collects the platforms an account's library records cover per product,
+// deduplicated and sorted. The library page uses them to offer only choices the account
+// actually owns.
+func platformsFor(records []LibraryRecord) map[string][]string {
+	seen := map[string]map[string]bool{}
+	out := map[string][]string{}
+	for _, r := range records {
+		p := canonicalPlatform(r.Platform)
+		if p == "" {
+			continue
+		}
+		key := r.Namespace + "/" + r.CatalogItemID
+		if seen[key] == nil {
+			seen[key] = map[string]bool{}
+		}
+		if seen[key][p] {
+			continue
+		}
+		seen[key][p] = true
+		out[key] = append(out[key], p)
+	}
+	for key := range out {
+		sort.Strings(out[key])
+	}
+	return out
+}
+
 // isRuntime reports whether a record is Epic's own machinery rather than a game: the
 // launcher, the UE_* engine builds, and anything in the `ue` namespace. Live-verified,
 // the ue namespace holds engine builds plus dozens of hash-named freebie grants, and
@@ -354,12 +409,14 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 		names = map[string]catalogName{}
 	}
 	games := make([]store.Game, 0, len(keep))
+	platforms := platformsFor(records)
 	for _, r := range keep {
 		title := firstNonEmpty(names[r.CatalogItemID].Title, strings.TrimSpace(r.SandboxName),
 			r.AppName, r.CatalogItemID)
 		games = append(games, store.Game{
-			ID:    r.Namespace + "/" + r.CatalogItemID,
-			Title: title,
+			ID:        r.Namespace + "/" + r.CatalogItemID,
+			Title:     title,
+			Platforms: platforms[r.Namespace+"/"+r.CatalogItemID],
 		})
 	}
 	return games, nil
@@ -527,10 +584,10 @@ func (c *Client) Asset(ctx context.Context, platform, namespace, catalogItemID, 
 // directory. Files without chunk extents are skipped, exactly like the GOG adapter skips
 // directories and links.
 func (c *Client) Acquire(ctx context.Context, productID string, opts store.AcquireOptions) (store.Result, error) {
-	namespace, catalogItemID, ok := strings.Cut(productID, "/")
-	if !ok {
+	if !ValidProductID(productID) {
 		return store.Result{}, store.Configf("an Epic product id is <namespace>/<catalogItemId>")
 	}
+	namespace, catalogItemID, _ := strings.Cut(productID, "/")
 	asset, err := c.Asset(ctx, platformName(opts.Platform), namespace, catalogItemID, catalogItemID)
 	if err != nil {
 		return store.Result{}, err
@@ -814,10 +871,10 @@ func platformName(p string) string {
 // LatestBuild resolves the build label Epic would serve, so an update check can answer
 // without decoding anything.
 func (c *Client) LatestBuild(ctx context.Context, productID, platform string) (store.BuildInfo, error) {
-	namespace, catalogItemID, ok := strings.Cut(productID, "/")
-	if !ok {
+	if !ValidProductID(productID) {
 		return store.BuildInfo{}, store.Configf("an Epic product id is <namespace>/<catalogItemId>")
 	}
+	namespace, catalogItemID, _ := strings.Cut(productID, "/")
 	asset, err := c.Asset(ctx, platformName(platform), namespace, catalogItemID, catalogItemID)
 	if err != nil {
 		return store.BuildInfo{}, err

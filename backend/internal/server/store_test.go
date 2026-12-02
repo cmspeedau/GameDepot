@@ -166,23 +166,27 @@ func TestEpicLibraryFragmentRenders(t *testing.T) {
 	var buf bytes.Buffer
 	if err := s.templates.ExecuteTemplate(&buf, "stores_epic.html", map[string]any{
 		"Games": []store.Game{
-			{ID: "ns-one/item-hash", Title: "Some Racing Game"},
+			{ID: "ns-one/item-hash", Title: "Some Racing Game", Platforms: []string{"macos", "windows"}},
 			{ID: "ns-two/other", Title: "Platformer"},
 		},
+		"CSRF": "token-abc",
 	}); err != nil {
 		t.Fatalf("stores_epic.html: %v", err)
 	}
 	out := buf.String()
-	for _, want := range []string{"Some Racing Game", "ns-one/item-hash", "2 product(s)", "Epic builds are acquired"} {
+	for _, want := range []string{
+		"Some Racing Game",
+		"ns-one/item-hash",
+		"2 product(s)",
+		"Epic builds are acquired",
+		`action="/dashboard/stores/epic/ingest"`,
+		`name="_csrf" value="token-abc"`,
+		`name="product_id" value="ns-one/item-hash"`,
+		`<option value="macos">`,
+		"Ingest",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("epic fragment missing %q", want)
-		}
-	}
-	// Ingestion is not offered: no form and no button, so nobody can start a download
-	// that cannot finish.
-	for _, forbidden := range []string{"<form", "<button", "/stores/epic/ingest"} {
-		if strings.Contains(out, forbidden) {
-			t.Errorf("the Epic fragment must not offer ingestion controls, found %q", forbidden)
 		}
 	}
 
@@ -194,6 +198,9 @@ func TestEpicLibraryFragmentRenders(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "No Epic connection") {
 		t.Fatal("the error branch must render")
+	}
+	if strings.Contains(buf.String(), "<form") {
+		t.Fatal("the error branch must not offer an ingest form")
 	}
 }
 

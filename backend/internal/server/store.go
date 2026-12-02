@@ -411,6 +411,76 @@ func (s *Server) handleEpicLibrary(c *gin.Context) {
 	s.render(c, "stores_epic.html", gin.H{"Games": games})
 }
 
+// handleEpicIngest queues one Epic product for acquisition through the same ingest
+// path as GOG: resolve the build, download and decode the binary install manifest,
+// stage the files, then build a release. The task row is the job record.
+func (s *Server) handleEpicIngest(c *gin.Context) {
+	if !s.storeEnabled(c) {
+		return
+	}
+	sess := c.MustGet("session").(*auth.Session)
+	productID := strings.TrimSpace(c.PostForm("product_id"))
+	if !epic.ValidProductID(productID) {
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash=invalid+product+id")
+		return
+	}
+	title := strings.TrimSpace(c.PostForm("title"))
+	platform := strings.TrimSpace(c.PostForm("platform"))
+	if platform == "" {
+		platform = "windows"
+	}
+	switch platform {
+	case "windows", "macos", "linux":
+	default:
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash="+urlEscape("unsupported platform: "+platform))
+		return
+	}
+
+	client, _, ok := s.epicClient(c.Request.Context())
+	if !ok {
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash=no+epic+connection")
+		return
+	}
+	// The task runs after this handler returns, when the request context has been
+	// recycled, so everything it reads is copied out first.
+	force := c.PostForm("force") == "1"
+	publisherID := pgtype.UUID{Bytes: sess.UserID, Valid: true}
+
+	task := s.tasks.StartFor("ingest", "epic:"+productID+":"+platform, sess.UserID,
+		func(ctx context.Context, t *tasks.Task) error {
+			t.AppendLog(fmt.Sprintf("acquiring Epic product %s (%s)", productID, platform))
+			result, err := s.ingestSvc.Run(ctx, client, ingest.Options{
+				Provider:    "epic",
+				ProductID:   productID,
+				Title:       title,
+				Platform:    platform,
+				StagingRoot: s.stagingRoot(),
+				DepotRoot:   s.depotRoot(),
+				PublisherID: publisherID,
+				Force:       force,
+				Progress: func(done, total int64) {
+					if total > 0 {
+						t.SetProgress(float64(done) / float64(total))
+					}
+				},
+			})
+			if err != nil {
+				if errors.Is(err, store.ErrReauth) {
+					s.markStoreConnectionError(ctx, "epic")
+				}
+				return err
+			}
+			if result.Reused {
+				t.AppendLog("already current at build " + result.BuildID)
+				return nil
+			}
+			t.AppendLog(fmt.Sprintf("published %s (%d files, %d bytes)", result.Digest, result.Files, result.Bytes))
+			t.AppendLog("game: /dashboard/games/" + result.GameID.String())
+			return nil
+		})
+	c.Redirect(http.StatusFound, "/dashboard/tasks/"+task.ID.String())
+}
+
 // handleStoreDisconnect removes a stored connection. Tokens are dropped, not just
 // marked: a revoked credential should not survive in the database.
 func (s *Server) handleStoreDisconnect(c *gin.Context) {
@@ -485,11 +555,15 @@ func (s *Server) handleGogIngest(c *gin.Context) {
 		return
 	}
 
-	client, conn, ok := s.gogClient(c.Request.Context())
+	client, _, ok := s.gogClient(c.Request.Context())
 	if !ok {
 		c.Redirect(http.StatusFound, "/dashboard/stores?flash=no+gog+connection")
 		return
 	}
+	// The task runs after this handler returns, when the request context has been
+	// recycled, so everything it reads is copied out first.
+	force := c.PostForm("force") == "1"
+	publisherID := pgtype.UUID{Bytes: sess.UserID, Valid: true}
 
 	task := s.tasks.StartFor("ingest", "gog:"+productID+":"+platform, sess.UserID,
 		func(ctx context.Context, t *tasks.Task) error {
@@ -501,8 +575,8 @@ func (s *Server) handleGogIngest(c *gin.Context) {
 				Platform:    platform,
 				StagingRoot: s.stagingRoot(),
 				DepotRoot:   s.depotRoot(),
-				PublisherID: pgtype.UUID{Bytes: sess.UserID, Valid: true},
-				Force:       c.PostForm("force") == "1",
+				PublisherID: publisherID,
+				Force:       force,
 				Progress: func(done, total int64) {
 					if total > 0 {
 						t.SetProgress(float64(done) / float64(total))
@@ -521,7 +595,6 @@ func (s *Server) handleGogIngest(c *gin.Context) {
 			}
 			t.AppendLog(fmt.Sprintf("published %s (%d files, %d bytes)", result.Digest, result.Files, result.Bytes))
 			t.AppendLog("game: /dashboard/games/" + result.GameID.String())
-			_ = conn // the connection is refreshed inside gogClient; nothing else to record
 			return nil
 		})
 	c.Redirect(http.StatusFound, "/dashboard/tasks/"+task.ID.String())

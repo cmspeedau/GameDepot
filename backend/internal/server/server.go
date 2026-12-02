@@ -168,6 +168,7 @@ func (s *Server) Handler() http.Handler {
 	dash.POST("/stores/gog/ingest", s.handleGogIngest)
 	dash.POST("/stores/epic/connect", s.handleEpicConnect)
 	dash.GET("/stores/epic/library", s.handleEpicLibrary)
+	dash.POST("/stores/epic/ingest", s.handleEpicIngest)
 	dash.POST("/stores/ubisoft/connect", s.handleUbisoftConnect)
 	dash.GET("/stores/ubisoft/library", s.handleUbisoftLibrary)
 	dash.POST("/stores/ubisoft/ingest", s.handleUbisoftIngest)

@@ -301,16 +301,16 @@ func TestLibraryPagesCursorsAndFilters(t *testing.T) {
 		auth: "Bearer test-token",
 		pages: []map[string]any{
 			{"records": []any{
-				map[string]any{"namespace": "ns1", "catalogItemId": "item-hash-1", "appName": "appA", "sandboxName": "Sandbox A"},
+				map[string]any{"namespace": "ns1", "catalogItemId": "item-hash-1", "appName": "appA", "sandboxName": "Sandbox A", "platform": "Windows"},
 				map[string]any{"namespace": "ue", "catalogItemId": "freebie-hash", "appName": "freebie", "sandboxName": "UE 5.3"},
 				map[string]any{"namespace": "ns2", "catalogItemId": "launcher", "appName": "EpicGamesLauncher"},
 				map[string]any{"namespace": "ns3", "catalogItemId": "engine", "appName": "UE_5.4"},
 			}, "responseMetadata": map[string]any{"nextCursor": "1"}},
 			{"records": []any{
 				// duplicate of page 1's first product under another platform record
-				map[string]any{"namespace": "ns1", "catalogItemId": "item-hash-1", "appName": "appA", "sandboxName": "Sandbox A"},
+				map[string]any{"namespace": "ns1", "catalogItemId": "item-hash-1", "appName": "appA", "sandboxName": "Sandbox A", "platform": "Mac"},
 				map[string]any{"namespace": "ns4", "catalogItemId": "fab-item", "appName": "fabApp", "sandboxName": "fab-listing-live"},
-				map[string]any{"namespace": "ns5", "catalogItemId": "item-2", "appName": "appB", "sandboxName": "Second Sandbox"},
+				map[string]any{"namespace": "ns5", "catalogItemId": "item-2", "appName": "appB", "sandboxName": "Second Sandbox", "platform": "Linux"},
 			}},
 		},
 		catalog: map[string]any{
@@ -343,6 +343,18 @@ func TestLibraryPagesCursorsAndFilters(t *testing.T) {
 		if _, ok := byID[bad]; ok {
 			t.Errorf("%s must not be listed as a game", bad)
 		}
+	}
+	// Platforms come from every record for the product, canonical and sorted, so the
+	// dashboard offers choices the account actually owns.
+	platforms := map[string]string{}
+	for _, g := range games {
+		platforms[g.ID] = strings.Join(g.Platforms, ",")
+	}
+	if got := platforms["ns1/item-hash-1"]; got != "macos,windows" {
+		t.Errorf("ns1 platforms = %q, want macos,windows", got)
+	}
+	if got := platforms["ns5/item-2"]; got != "linux" {
+		t.Errorf("ns5 platforms = %q, want linux", got)
 	}
 	// Both pages were fetched, the second by cursor.
 	if len(s.calls) < 2 || !strings.Contains(strings.Join(s.calls, " "), "cursor=1") {
@@ -529,12 +541,17 @@ func TestAcquireReportsUndecodableManifestFromServer(t *testing.T) {
 
 func TestAcquireAndLatestBuildValidateProductID(t *testing.T) {
 	c := NewClient(DefaultConfig(), Tokens{AccessToken: "t"})
-	for _, bad := range []string{"", "no-slash", "/only-item", "ns-only/"} {
+	for _, bad := range []string{"", "no-slash", "/only-item", "ns-only/", "ns/../item", "ns/item/extra", "ns /item"} {
 		if _, err := c.Acquire(context.Background(), bad, store.AcquireOptions{}); err == nil {
 			t.Errorf("Acquire(%q) accepted a malformed product id", bad)
 		}
 		if _, err := c.LatestBuild(context.Background(), bad, "windows"); err == nil {
 			t.Errorf("LatestBuild(%q) accepted a malformed product id", bad)
+		}
+	}
+	for _, good := range []string{"ns1/item", "abcdef/0123", "a.b-c/d_e-f"} {
+		if !ValidProductID(good) {
+			t.Errorf("ValidProductID(%q) rejected a valid id", good)
 		}
 	}
 }

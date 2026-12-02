@@ -3,17 +3,43 @@
 {{else if not .Games}}
 <p class="text-sm text-zinc-500">No entitled products found for this account.</p>
 {{else}}
-<p class="text-sm text-zinc-500 mb-3">Epic builds are acquired: the binary install manifest is
-  downloaded and decoded before the install tree is staged, and chunk downloads stream from
-  Epic's CDN.</p>
-<p class="text-sm text-zinc-400 mb-3">{{len .Games}} product(s).</p>
+<p class="text-sm text-zinc-400 mb-3">{{len .Games}} product(s). Epic builds are acquired through
+  the launcher content service: the binary install manifest is downloaded and decoded, then the
+  chunk extents are streamed from Epic's CDN and built into a release like any other library
+  source. Platforms come from the account's own library records; a title with none listed can be
+  tried on any platform.</p>
 <table class="w-full text-sm">
-  <thead><tr class="text-left text-zinc-400"><th class="py-2">Title</th><th>Namespace / item</th></tr></thead>
+  <thead><tr class="text-left text-zinc-400"><th class="py-2">Title</th><th>Epic reports</th><th>Product</th><th></th></tr></thead>
   <tbody>
-  {{range .Games}}
-    <tr class="border-t border-zinc-800">
-      <td class="py-2">{{.Title}}</td>
-      <td class="font-mono text-zinc-500 text-xs">{{.ID}}</td>
+  {{range $game := .Games}}
+    <tr class="border-t border-zinc-800 align-top">
+      <td class="py-2">{{$game.Title}}</td>
+      <td class="text-zinc-400 text-xs">
+        {{if $game.Platforms}}{{range $i, $p := $game.Platforms}}{{if $i}}, {{end}}{{$p}}{{end}}{{else}}-{{end}}
+      </td>
+      <td class="font-mono text-zinc-500 text-xs">{{$game.ID}}</td>
+      <td class="text-right">
+        <form method="post" action="/dashboard/stores/epic/ingest" class="inline-flex items-center gap-2">
+          <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="product_id" value="{{$game.ID}}">
+          <input type="hidden" name="title" value="{{$game.Title}}">
+          <select name="platform" class="rounded-lg border border-zinc-700 bg-zinc-900/60 px-2 py-1 text-xs transition focus:border-lime-500 focus:outline-none">
+            {{if $game.Platforms}}
+              {{range $game.Platforms}}
+                <option value="{{.}}">{{.}}</option>
+              {{end}}
+            {{else}}
+              <option value="windows">windows</option>
+              <option value="macos">macos</option>
+              <option value="linux">linux</option>
+            {{end}}
+          </select>
+          <label class="flex items-center gap-1 text-xs text-zinc-400" title="Download again even if this build is already published">
+            <input type="checkbox" name="force" value="1"> force
+          </label>
+          <button class="rounded-lg bg-lime-600 px-3 py-1 text-xs font-medium shadow-sm transition hover:bg-lime-500">Ingest</button>
+        </form>
+      </td>
     </tr>
   {{end}}
   </tbody>
