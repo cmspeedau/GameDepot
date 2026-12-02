@@ -16,10 +16,16 @@ WHERE id = $1;
 -- name: CountUsers :one
 SELECT count(*) FROM users;
 
+-- name: CountUsersPage :one
+SELECT count(*) FROM users WHERE username ILIKE $1;
+
 -- name: ListUsers :many
 SELECT id, username, display_name, admin, disabled, created_at, updated_at
 FROM users
-ORDER BY created_at ASC;
+WHERE username ILIKE $1
+ORDER BY created_at ASC
+LIMIT $2
+OFFSET $3;
 
 -- name: UpdateUserPassword :exec
 UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1;

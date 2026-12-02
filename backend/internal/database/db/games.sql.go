@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countGames = `-- name: CountGames :one
+SELECT count(*) FROM games
+`
+
+func (q *Queries) CountGames(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countGames)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countGamesPage = `-- name: CountGamesPage :one
+SELECT count(*) FROM games WHERE name ILIKE $1
+`
+
+func (q *Queries) CountGamesPage(ctx context.Context, name string) (int64, error) {
+	row := q.db.QueryRow(ctx, countGamesPage, name)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createGame = `-- name: CreateGame :one
 INSERT INTO games (id, slug, name, summary, description, cover_object_id, released_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -112,6 +134,51 @@ FROM games ORDER BY name ASC
 
 func (q *Queries) ListGames(ctx context.Context) ([]Game, error) {
 	rows, err := q.db.Query(ctx, listGames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Game
+	for rows.Next() {
+		var i Game
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Name,
+			&i.Summary,
+			&i.Description,
+			&i.CoverObjectID,
+			&i.ReleasedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGamesPage = `-- name: ListGamesPage :many
+SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at
+FROM games
+WHERE name ILIKE $1
+ORDER BY name ASC
+LIMIT $2
+OFFSET $3
+`
+
+type ListGamesPageParams struct {
+	Name   string
+	Limit  int32
+	Offset int32
+}
+
+func (q *Queries) ListGamesPage(ctx context.Context, arg ListGamesPageParams) ([]Game, error) {
+	rows, err := q.db.Query(ctx, listGamesPage, arg.Name, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}

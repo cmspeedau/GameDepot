@@ -15,6 +15,20 @@ FROM games WHERE slug = $1;
 SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at
 FROM games ORDER BY name ASC;
 
+-- name: CountGames :one
+SELECT count(*) FROM games;
+
+-- name: CountGamesPage :one
+SELECT count(*) FROM games WHERE name ILIKE $1;
+
+-- name: ListGamesPage :many
+SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at
+FROM games
+WHERE name ILIKE $1
+ORDER BY name ASC
+LIMIT $2
+OFFSET $3;
+
 -- name: UpdateGame :exec
 UPDATE games SET slug=$2, name=$3, summary=$4, description=$5, cover_object_id=$6, released_at=$7, updated_at=now()
 WHERE id = $1;

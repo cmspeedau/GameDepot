@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,12 +148,49 @@ func (s *Server) handleSignupSubmit(c *gin.Context) {
 // ---------- users ----------
 
 func (s *Server) handleUsersPage(c *gin.Context) {
-	users, err := s.db.ListUsers(c.Request.Context())
+	page := 1
+	if n, err := strconv.Atoi(c.Query("page")); err == nil && n > 1 {
+		page = n
+	}
+	limit := int32(adminListPageSize)
+	offset := int32((page - 1) * adminListPageSize)
+	pattern := adminSearchPattern(c.Query("q"))
+	users, err := s.db.ListUsers(c.Request.Context(), db.ListUsersParams{Username: pattern, Limit: limit, Offset: offset})
 	if err != nil {
-		c.String(500, "list users failed")
+		c.String(http.StatusInternalServerError, "list users failed")
 		return
 	}
-	s.render(c, "users.html", gin.H{"Title": "Users", "Users": users})
+	total, err := s.db.CountUsersPage(c.Request.Context(), pattern)
+	if err != nil {
+		c.String(http.StatusInternalServerError, "count users failed")
+		return
+	}
+	pages := int(int64((total + int64(limit) - 1) / int64(limit)))
+	if page > pages && pages > 0 {
+		page = pages
+	}
+	prev, next := 0, 0
+	if page > 1 {
+		prev = page - 1
+	}
+	if page < pages {
+		next = page + 1
+	}
+	data := gin.H{
+		"Title":  "Users",
+		"Users":  users,
+		"Page":   page,
+		"Pages":  pages,
+		"Total":  total,
+		"Search": strings.TrimSpace(c.Query("q")),
+		"Prev":   prev,
+		"Next":   next,
+	}
+	if c.GetHeader("HX-Request") == "true" {
+		s.render(c, "users_table", data)
+		return
+	}
+	s.render(c, "users.html", data)
 }
 
 func (s *Server) handleUserDisable(c *gin.Context) {

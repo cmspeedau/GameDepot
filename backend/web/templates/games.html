@@ -1,3 +1,35 @@
+{{define "games_table"}}
+<table class="w-full text-sm">
+  <thead><tr class="text-left text-zinc-400"><th class="py-2">Name</th><th class="py-2">Slug</th><th class="py-2">Versions</th><th class="py-2"></th></tr></thead>
+  <tbody>
+  {{range .Games}}
+    <tr class="border-t border-zinc-800">
+      <td class="py-2"><a href="/dashboard/games/{{uuid .ID}}" class="text-lime-400 hover:underline">{{.Name}}</a></td>
+      <td>{{.Slug}}</td>
+      <td></td>
+      <td>
+        <form method="post" action="/dashboard/games/{{uuid .ID}}/delete" class="inline">
+          <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+          <button class="text-red-400 hover:underline text-xs">delete</button>
+        </form>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+<div class="mt-4 flex items-center justify-between text-sm text-zinc-400">
+  <span>{{.Total}} games &middot; page {{.Page}} of {{.Pages}}</span>
+  <div class="flex items-center gap-2">
+    {{if gt .Page 1}}
+    <a href="{{listURL "/dashboard/games" .Prev .Search}}" hx-get="{{listURL "/dashboard/games" .Prev .Search}}" hx-target="#games-table" hx-swap="innerHTML" class="rounded border border-zinc-800 px-3 py-1">Previous</a>
+    {{end}}
+    {{if lt .Page .Pages}}
+    <a href="{{listURL "/dashboard/games" .Next .Search}}" hx-get="{{listURL "/dashboard/games" .Next .Search}}" hx-target="#games-table" hx-swap="innerHTML" class="rounded border border-zinc-800 px-3 py-1">Next</a>
+    {{end}}
+  </div>
+</div>
+{{end}}
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -15,24 +47,13 @@
       <a href="/dashboard/games/new" class="rounded bg-lime-600 px-4 py-2 text-sm font-medium">New game</a>
     </div>
     {{template "flash" .}}
-    <table class="w-full text-sm">
-      <thead><tr class="text-left text-zinc-400"><th class="py-2">Name</th><th>Slug</th><th>Versions</th><th></th></tr></thead>
-      <tbody>
-      {{range .Games}}
-        <tr class="border-t border-zinc-800">
-          <td class="py-2"><a href="/dashboard/games/{{uuid .ID}}" class="text-lime-400 hover:underline">{{.Name}}</a></td>
-          <td>{{.Slug}}</td>
-          <td></td>
-          <td>
-            <form method="post" action="/dashboard/games/{{uuid .ID}}/delete" class="inline">
-              <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-              <button class="text-red-400 hover:underline text-xs">delete</button>
-            </form>
-          </td>
-        </tr>
-      {{end}}
-      </tbody>
-    </table>
+    <input type="search" name="q" value="{{.Search}}" placeholder="Search games by name"
+           hx-get="/dashboard/games" hx-target="#games-table" hx-swap="innerHTML"
+           hx-trigger="keyup changed delay:300ms"
+           class="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 mb-4" />
+    <div id="games-table">
+      {{template "games_table" .}}
+    </div>
   </main>
 </body>
 </html>

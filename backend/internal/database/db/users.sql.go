@@ -22,6 +22,17 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countUsersPage = `-- name: CountUsersPage :one
+SELECT count(*) FROM users WHERE username ILIKE $1
+`
+
+func (q *Queries) CountUsersPage(ctx context.Context, username string) (int64, error) {
+	row := q.db.QueryRow(ctx, countUsersPage, username)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (id, username, display_name, password_hash, admin)
 VALUES ($1, $2, $3, $4, $5)
@@ -114,8 +125,17 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 const listUsers = `-- name: ListUsers :many
 SELECT id, username, display_name, admin, disabled, created_at, updated_at
 FROM users
+WHERE username ILIKE $1
 ORDER BY created_at ASC
+LIMIT $2
+OFFSET $3
 `
+
+type ListUsersParams struct {
+	Username string
+	Limit    int32
+	Offset   int32
+}
 
 type ListUsersRow struct {
 	ID          pgtype.UUID
@@ -127,8 +147,8 @@ type ListUsersRow struct {
 	UpdatedAt   pgtype.Timestamptz
 }
 
-func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
-	rows, err := q.db.Query(ctx, listUsers)
+func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUsersRow, error) {
+	rows, err := q.db.Query(ctx, listUsers, arg.Username, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,6 +65,15 @@ func New(cfg config.Config, pool *pgxpool.Pool) *Server {
 		},
 		"pct":  func(f float64) int { return int(f * 100) },
 		"join": func(ss []string, sep string) string { return strings.Join(ss, sep) },
+		"add":  func(a, b int) int { return a + b },
+		"sub":  func(a, b int) int { return a - b },
+		"listURL": func(base string, page int, search string) string {
+			u := base + "?page=" + strconv.Itoa(page)
+			if search != "" {
+				u += "&q=" + url.QueryEscape(search)
+			}
+			return u
+		},
 	}).ParseFS(web.Assets, "templates/*.html")
 	if err != nil {
 		panic(err)

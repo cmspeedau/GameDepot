@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -179,13 +180,66 @@ func (s *Server) handleObjectUpload(c *gin.Context) {
 
 // ---------- games ----------
 
+// adminListPageSize is how many rows the admin lists show per page when the
+// request does not ask for a different size.
+const adminListPageSize = 20
+
+// adminSearchPattern turns a raw search box value into an ILIKE pattern,
+// defaulting to a match-all pattern when the box is empty.
+func adminSearchPattern(raw string) string {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return "%"
+	}
+	return "%" + strings.ReplaceAll(q, "%", "\\%") + "%"
+}
+
 func (s *Server) handleGamesPage(c *gin.Context) {
-	games, err := s.db.ListGames(c.Request.Context())
+	page := 1
+	if n, err := strconv.Atoi(c.Query("page")); err == nil && n > 1 {
+		page = n
+	}
+	limit := int32(adminListPageSize)
+	offset := int32((page - 1) * adminListPageSize)
+	pattern := adminSearchPattern(c.Query("q"))
+	games, err := s.db.ListGamesPage(c.Request.Context(), db.ListGamesPageParams{Name: pattern, Limit: limit, Offset: offset})
 	if err != nil {
 		c.String(500, "list games failed")
 		return
 	}
-	s.render(c, "games.html", gin.H{"Title": "Games", "Games": games})
+	total, err := s.db.CountGamesPage(c.Request.Context(), pattern)
+	if err != nil {
+		c.String(500, "count games failed")
+		return
+	}
+	pages := int(int64((total + int64(limit) - 1) / int64(limit)))
+	if page > pages && pages > 0 {
+		page = pages
+	}
+	prev, next := 0, 0
+	if page > 1 {
+		prev = page - 1
+	}
+	if page < pages {
+		next = page + 1
+	}
+	data := gin.H{
+		"Title":  "Games",
+		"Games":  games,
+		"Page":   page,
+		"Pages":  pages,
+		"Total":  total,
+		"Search": strings.TrimSpace(c.Query("q")),
+		"Prev":   prev,
+		"Next":   next,
+	}
+	if c.GetHeader("HX-Request") == "true" {
+		// HTMX updates this list through fragments, so an in-place search or page
+		// change answers with the list fragment alone.
+		s.render(c, "games_table", data)
+		return
+	}
+	s.render(c, "games.html", data)
 }
 
 func (s *Server) handleGameNew(c *gin.Context) {

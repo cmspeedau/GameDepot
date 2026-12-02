@@ -1,3 +1,41 @@
+{{define "users_table"}}
+<table class="w-full text-sm">
+  <thead><tr class="text-left text-zinc-400"><th class="py-2">Username</th><th class="py-2">Admin</th><th class="py-2">Disabled</th><th class="py-2">Actions</th></tr></thead>
+  <tbody>
+  {{range .Users}}
+    <tr class="border-t border-zinc-800">
+      <td class="py-2">{{.Username}}</td>
+      <td>{{if .Admin}}yes{{else}}no{{end}}</td>
+      <td>{{if .Disabled}}yes{{else}}no{{end}}</td>
+      <td class="space-x-2">
+        <form method="post" action="/dashboard/users/{{uuid .ID}}/disable" class="inline">
+          <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="disabled" value="{{if .Disabled}}false{{else}}true{{end}}">
+          <button class="text-lime-400 hover:underline">{{if .Disabled}}enable{{else}}disable{{end}}</button>
+        </form>
+        <form method="post" action="/dashboard/users/{{uuid .ID}}/password" class="inline">
+          <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+          <input name="password" placeholder="new password" class="rounded border border-zinc-700 bg-zinc-900 px-2 py-1">
+          <button class="text-lime-400 hover:underline">reset</button>
+        </form>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+<div class="mt-4 flex items-center justify-between text-sm text-zinc-400">
+  <span>{{.Total}} users &middot; page {{.Page}} of {{.Pages}}</span>
+  <div class="flex items-center gap-2">
+    {{if gt .Page 1}}
+    <a href="{{listURL "/dashboard/users" .Prev .Search}}" hx-get="{{listURL "/dashboard/users" .Prev .Search}}" hx-target="#users-table" hx-swap="innerHTML" class="rounded border border-zinc-800 px-3 py-1">Previous</a>
+    {{end}}
+    {{if lt .Page .Pages}}
+    <a href="{{listURL "/dashboard/users" .Next .Search}}" hx-get="{{listURL "/dashboard/users" .Next .Search}}" hx-target="#users-table" hx-swap="innerHTML" class="rounded border border-zinc-800 px-3 py-1">Next</a>
+    {{end}}
+  </div>
+</div>
+{{end}}
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -12,35 +50,18 @@
   <main class="mx-auto max-w-3xl px-6 py-8">
     <h1 class="text-xl font-semibold mb-4">User settings</h1>
     {{template "flash" .}}
-    <table class="w-full text-sm">
-      <thead><tr class="text-left text-zinc-400"><th class="py-2">Username</th><th>Admin</th><th>Disabled</th><th>Actions</th></tr></thead>
-      <tbody>
-      {{range .Users}}
-        <tr class="border-t border-zinc-800">
-          <td class="py-2">{{.Username}}</td>
-          <td>{{if .Admin}}yes{{else}}no{{end}}</td>
-          <td>{{if .Disabled}}yes{{else}}no{{end}}</td>
-          <td class="space-x-2">
-            <form method="post" action="/dashboard/users/{{uuid .ID}}/disable" class="inline">
-              <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-              <input type="hidden" name="disabled" value="{{if .Disabled}}false{{else}}true{{end}}">
-              <button class="text-lime-400 hover:underline">{{if .Disabled}}enable{{else}}disable{{end}}</button>
-            </form>
-            <form method="post" action="/dashboard/users/{{uuid .ID}}/password" class="inline">
-              <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-              <input name="password" placeholder="new password" class="rounded border border-zinc-700 bg-zinc-900 px-2 py-1">
-              <button class="text-lime-400 hover:underline">reset</button>
-            </form>
-          </td>
-        </tr>
-      {{end}}
-      </tbody>
-    </table>
+    <input type="search" name="q" value="{{.Search}}" placeholder="Search users by name"
+           hx-get="/dashboard/users" hx-target="#users-table" hx-swap="innerHTML"
+           hx-trigger="keyup changed delay:300ms"
+           class="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 mb-4" />
+    <div id="users-table">
+      {{template "users_table" .}}
+    </div>
 
-  <div class="mt-6 flex gap-3 text-sm">
-    <a href="/dashboard/clients" class="text-lime-400 hover:underline">Paired clients</a>
-    <a href="/dashboard/sessions" class="text-lime-400 hover:underline">Active sessions</a>
-  </div>
+    <div class="mt-6 flex gap-3 text-sm">
+      <a href="/dashboard/clients" class="text-lime-400 hover:underline">Paired clients</a>
+      <a href="/dashboard/sessions" class="text-lime-400 hover:underline">Active sessions</a>
+    </div>
   </main>
 </body>
 </html>

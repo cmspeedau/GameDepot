@@ -7,10 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	db "github.com/cmspeedau/gamedepot/internal/database/db"
 )
 
 func newTestRouter() *gin.Engine {
@@ -132,5 +136,54 @@ func TestVersionReturnsBuildVersion(t *testing.T) {
 	}
 	if got := rec["version"]; got != "0.1.0" {
 		t.Fatalf("version = %v, want 0.1.0", got)
+	}
+}
+
+// TestAdminListFragmentsRender keeps the HTMX list fragments honest: a template
+// typo would only surface as a blank dashboard otherwise, and ADR-0003 requires
+// pages to be rendered in tests because html/template is not type checked.
+func TestAdminListFragmentsRender(t *testing.T) {
+	s := New(testConfig(), nil)
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "games_table", gin.H{
+		"Title":  "Games",
+		"Games":  []db.Game{{ID: pgtype.UUID{Valid: true}, Name: "Timberborn"}},
+		"Page":   1,
+		"Pages":  1,
+		"Total":  1,
+		"Search": "",
+		"Prev":   0,
+		"Next":   0,
+		"CSRF":   "token-abc",
+	}); err != nil {
+		t.Fatalf("games_table: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{"Timberborn", `name="_csrf" value="token-abc"`, "page 1 of 1"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("games_table missing %q", want)
+		}
+	}
+
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "users_table", gin.H{
+		"Title":  "Users",
+		"Users":  []db.ListUsersRow{{Username: "ada", Admin: true, Disabled: false}},
+		"Page":   1,
+		"Pages":  1,
+		"Total":  1,
+		"Search": "",
+		"Prev":   0,
+		"Next":   0,
+		"CSRF":   "token-abc",
+	}); err != nil {
+		t.Fatalf("users_table: %v", err)
+	}
+	out = buf.String()
+	for _, want := range []string{"ada", `name="_csrf" value="token-abc"`, "page 1 of 1"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("users_table missing %q", want)
+		}
 	}
 }

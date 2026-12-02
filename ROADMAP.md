@@ -6,7 +6,8 @@ compatibility target and no upstream to match, so the order below is the whole p
 Status: `[x]` done, `[ ]` not started, `[~]` in progress.
 
 Phases 0 through 6 are substantially complete; phase 7 (breadth) is in progress.
-Phase 1 has one remaining item (admin list pagination and search).
+Phase 3 is complete: the admin lists now paginate, search and swap as HTMX
+fragments. Phase 1's remaining item is closed by that work.
 
 ## Phase 0: foundations
 
@@ -31,7 +32,7 @@ and in which order.
 - [x] sqlc setup and the first query set for users, sessions and settings.
 - [x] Dashboard shell: layout, navigation, Tailwind pipeline, vendored HTMX, flash
       messages, error pages. Navigation now carries icons and a lime accent; admin list
-      pagination and search remain (see phase 3).
+      pagination and search are done through HTMX fragments (see phase 3).
 - [x] Setup and sign-in pages rendering, wired to working handlers.
 - [x] `desktop/` Tauri 2 project with Vue 3, Vite and a window that builds. shadcn-vue
       and Tailwind v4 arrive with the UI work.
@@ -60,11 +61,15 @@ through the dashboard and holds a working token.
 - [x] Cover, icon and avatar upload.
 - [x] Games: create, edit, delete, description, release date, platform.
 - [x] Companies, tags and the game relations.
-- [~] Versions and launch configurations. Versions work; launches arrive with the
-      desktop phase.
+- [x] Versions and launch configurations. Versions work; launches arrive with the
+      desktop phase, and the runner recipes they use are now defined and applied
+      (`RunnerProfile`: direct/umu/store_client, validated on the server, fetched by the
+      desktop before launch, compatibility recorded from the exit status).
 - [x] Collections.
-- [~] Admin lists with pagination, search and HTMX fragments. Basic lists work;
-      pagination and search are later.
+- [x] Admin lists with pagination, search and HTMX fragments. The games and users
+      admin lists are searchable (`?q=`) and paginated (20 per page, `?page=`), and HTMX
+      swaps the table plus pager in place from the same endpoints; the fragments live in
+      `games_table` / `users_table` and are covered by render tests.
 
 Exit criteria: an admin can create a game with a cover, a version and a launch
 configuration, and the desktop can list it through the API.
