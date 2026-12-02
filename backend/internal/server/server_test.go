@@ -131,6 +131,38 @@ func TestDashboardRoutesRegister(t *testing.T) {
 	_ = s.Handler()
 }
 
+// TestParseRange covers the byte-range parser behind depot object resume:
+// inclusive windows, clamping, suffix ranges and unsatisfiable answers.
+func TestParseRange(t *testing.T) {
+	cases := []struct {
+		name      string
+		header    string
+		total     int64
+		wantStart int64
+		wantEnd   int64
+		wantOK    bool
+	}{
+		{"absent", "", 100, 0, 0, false},
+		{"not bytes unit", "items=0-1", 100, 0, 0, false},
+		{"full window", "bytes=0-99", 100, 0, 99, true},
+		{"middle window", "bytes=10-19", 100, 10, 19, true},
+		{"end clamps to size", "bytes=90-200", 100, 90, 99, true},
+		{"start at size unsatisfiable", "bytes=100-199", 100, 0, 0, false},
+		{"inverted range unsatisfiable", "bytes=20-10", 100, 0, 0, false},
+		{"suffix ten", "bytes=-10", 100, 90, 99, true},
+		{"suffix covers all", "bytes=-200", 100, 0, 99, true},
+		{"suffix zero invalid", "bytes=-0", 100, 0, 0, false},
+		{"multi range unsupported", "bytes=0-1,3-4", 100, 0, 0, false},
+	}
+	for _, tc := range cases {
+		start, end, ok := parseRange(tc.header, tc.total)
+		if ok != tc.wantOK || start != tc.wantStart || end != tc.wantEnd {
+			t.Errorf("%s: got (%d, %d, %v), want (%d, %d, %v)",
+				tc.name, start, end, ok, tc.wantStart, tc.wantEnd, tc.wantOK)
+		}
+	}
+}
+
 func TestVersionReturnsBuildVersion(t *testing.T) {
 	s := &Server{}
 	r := gin.New()

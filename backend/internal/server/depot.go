@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -296,6 +298,47 @@ func (s *Server) handleDepotManifest(c *gin.Context) {
 	c.Data(200, "application/json", rel.Manifest)
 }
 
+// parseRange interprets a single byte range header ("bytes=start-end" or the
+// suffix form "bytes=-N") against a total object size, returning the inclusive
+// byte window it authorizes. It reports ok=false for absent or unsatisfiable
+// ranges, which the caller answers with 416 and an unsatisfied-range marker.
+func parseRange(header string, total int64) (start, end int64, ok bool) {
+	if !strings.HasPrefix(header, "bytes=") {
+		return 0, 0, false
+	}
+	rest := header[len("bytes="):]
+	dash := strings.IndexByte(rest, '-')
+	if dash < 0 {
+		return 0, 0, false
+	}
+	s := rest[:dash]
+	e := rest[dash+1:]
+	if s == "" && e == "" {
+		return 0, 0, false
+	}
+	if s == "" {
+		n, err := strconv.ParseInt(e, 10, 64)
+		if err != nil || n <= 0 {
+			return 0, 0, false
+		}
+		if n >= total {
+			return 0, total - 1, true
+		}
+		return total - n, total - 1, true
+	}
+	start64, err1 := strconv.ParseInt(s, 10, 64)
+	var end64 int64
+	var err2 error
+	end64, err2 = strconv.ParseInt(e, 10, 64)
+	if err1 != nil || err2 != nil || start64 > end64 || start64 >= total {
+		return 0, 0, false
+	}
+	if end64 > total-1 {
+		end64 = total - 1
+	}
+	return start64, end64, true
+}
+
 func (s *Server) handleDepotObject(c *gin.Context) {
 	shaHex := c.Param("sha256")
 	if len(shaHex) != 64 {
@@ -314,8 +357,35 @@ func (s *Server) handleDepotObject(c *gin.Context) {
 		return
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		c.Status(500)
+		return
+	}
+	total := info.Size()
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	c.Header("Content-Type", "application/octet-stream")
-	io.Copy(c.Writer, f)
+	c.Header("Accept-Ranges", "bytes")
+
+	if rangeHeader := c.GetHeader("Range"); rangeHeader != "" {
+		start, end, ok := parseRange(rangeHeader, total)
+		if !ok {
+			c.Header("Content-Range", fmt.Sprintf("bytes */%d", total))
+			c.Status(416)
+			return
+		}
+		c.Header("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		c.Writer.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+		c.Writer.WriteHeader(http.StatusPartialContent)
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			c.Status(500)
+			return
+		}
+		_, err = io.Copy(c.Writer, io.LimitReader(f, end-start+1))
+		_ = sha
+		return
+	}
+	c.Status(200)
+	_, err = io.Copy(c.Writer, f)
 	_ = sha
 }
