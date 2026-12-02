@@ -91,7 +91,8 @@ configuration, and the desktop can list it through the API.
       range support is deferred (objects are the resume unit at 4 MiB).
 - [x] Integrity check that rehashes every object in a release.
 - [x] Task registry with progress, logs and cancellation. Progress and logs work;
-      cancellation is a later addition.
+      cancellation now rides the task context and the dashboard exposes a cancel
+      button on running tasks.
 - [x] Dashboard publish flow and task view.
 
 Exit criteria: a directory becomes a release, an object serves a valid range, and the

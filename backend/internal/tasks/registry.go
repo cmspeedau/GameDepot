@@ -29,7 +29,8 @@ type Task struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 
-	mu sync.Mutex
+	mu     sync.Mutex
+	cancel context.CancelFunc
 }
 
 func (t *Task) SetProgress(p float64) {
@@ -63,6 +64,18 @@ func (t *Task) Done() {
 	t.State = StateDone
 	t.Progress = 1
 	t.UpdatedAt = time.Now()
+}
+
+// Cancel asks a running task to stop. It reports whether a running task was
+// actually asked to stop; finished tasks are never cancellable.
+func (t *Task) Cancel() bool {
+	t.mu.Lock()
+	canCancel := t.State == StateRunning && t.cancel != nil
+	if canCancel {
+		t.cancel()
+	}
+	t.mu.Unlock()
+	return canCancel
 }
 
 type View struct {
@@ -131,8 +144,9 @@ func (r *Registry) StartFor(kind, target string, owner uuid.UUID, fn func(contex
 	r.tasks[t.ID] = t
 	r.mu.Unlock()
 
+	ctx, cancel := context.WithCancel(context.Background())
+	t.cancel = cancel
 	go func() {
-		ctx := context.Background()
 		if err := fn(ctx, t); err != nil {
 			t.Fail(err)
 			return

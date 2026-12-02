@@ -125,6 +125,36 @@ func TestCompletedTaskIsNotReused(t *testing.T) {
 	}
 }
 
+func TestRunningTaskCanBeCancelled(t *testing.T) {
+	r := New()
+	release := make(chan struct{})
+	task := r.Start("publish", uuid.Nil, blockFn(release))
+	if task.View().State != StateRunning {
+		t.Fatalf("state = %s, want running", task.View().State)
+	}
+	tk, ok := r.Get(task.ID)
+	if !ok || tk != task {
+		t.Fatalf("registry task %v differs from started task %v", tk, task)
+	}
+	if task.Cancel() != true {
+		t.Fatal("a running task must be cancellable")
+	}
+	waitFor(t, r, task.ID, StateFailed)
+	if task.View().State == StateRunning {
+		t.Fatal("the task should not still be running after cancel")
+	}
+	close(release)
+}
+
+func TestCancelOnlyRunningTasks(t *testing.T) {
+	r := New()
+	task := r.Start("publish", uuid.Nil, func(ctx context.Context, task *Task) error { return nil })
+	waitFor(t, r, task.ID, StateDone)
+	if task.Cancel() {
+		t.Fatal("a finished task must not be cancellable")
+	}
+}
+
 func TestProgressAndLogAreSynchronized(t *testing.T) {
 	r := New()
 	task := r.Start("ingest", uuid.Nil, func(ctx context.Context, task *Task) error {

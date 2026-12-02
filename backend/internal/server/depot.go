@@ -219,7 +219,32 @@ func (s *Server) handleTaskPage(c *gin.Context) {
 		return
 	}
 	view := task.View()
-	s.render(c, "task.html", gin.H{"Title": "Task", "Task": view})
+	data := gin.H{"Title": "Task", "Task": view, "Running": view.State == tasks.StateRunning}
+	if c.GetHeader("HX-Request") == "true" {
+		// The page polls every two seconds, so only the task body changes.
+		s.render(c, "task_body", data)
+		return
+	}
+	s.render(c, "task.html", data)
+}
+
+// handleTaskCancel stops a running task. A task that already finished is not
+// cancellable and the request simply lands on the task page.
+func (s *Server) handleTaskCancel(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.String(400, "bad id")
+		return
+	}
+	task, ok := s.tasks.Get(id)
+	if !ok {
+		c.String(404, "task not found")
+		return
+	}
+	if task.Cancel() {
+		task.AppendLog("cancel requested")
+	}
+	c.Redirect(http.StatusFound, "/dashboard/tasks/"+id.String()+"?flash=cancelled")
 }
 
 // ---------- verify ----------

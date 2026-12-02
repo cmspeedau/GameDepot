@@ -157,6 +157,7 @@ func (s *Server) Handler() http.Handler {
 	dash.GET("/releases/new", s.handlePublishPage)
 	dash.POST("/releases", s.handlePublishSubmit)
 	dash.GET("/tasks/:id", s.handleTaskPage)
+	dash.POST("/tasks/:id/cancel", s.handleTaskCancel)
 	dash.POST("/releases/:digest/verify", s.handleVerifyRelease)
 	dash.POST("/objects", s.handleObjectUpload)
 

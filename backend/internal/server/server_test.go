@@ -11,10 +11,12 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	db "github.com/cmspeedau/gamedepot/internal/database/db"
+	"github.com/cmspeedau/gamedepot/internal/tasks"
 )
 
 func newTestRouter() *gin.Engine {
@@ -228,5 +230,42 @@ func TestAdminListFragmentsRender(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("users_table missing %q", want)
 		}
+	}
+}
+
+// TestTaskFragmentRendersCancelOnlyWhenRunning keeps the task page honest: the
+// cancel button must appear only while a task runs, and the polled fragment must
+// carry the CSRF token its cancel POST needs.
+func TestTaskFragmentRendersCancelOnlyWhenRunning(t *testing.T) {
+	s := New(testConfig(), nil)
+	running := tasks.View{ID: uuid.New(), Kind: "publish", State: tasks.StateRunning}
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "task_body", gin.H{
+		"Task":    running,
+		"Running": true,
+		"CSRF":    "token-abc",
+	}); err != nil {
+		t.Fatalf("running task_body: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{"Cancel", `name="_csrf" value="token-abc"`, "running"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("running task_body missing %q", want)
+		}
+	}
+
+	buf.Reset()
+	finished := running
+	finished.State = tasks.StateDone
+	if err := s.templates.ExecuteTemplate(&buf, "task_body", gin.H{
+		"Task":    finished,
+		"Running": false,
+		"CSRF":    "token-abc",
+	}); err != nil {
+		t.Fatalf("finished task_body: %v", err)
+	}
+	if strings.Contains(buf.String(), "Cancel") {
+		t.Fatal("a finished task must not offer a cancel button")
 	}
 }
