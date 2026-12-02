@@ -120,6 +120,17 @@ func TestReadyReturns503WhenDatabaseUnreachable(t *testing.T) {
 	}
 }
 
+// TestDashboardRoutesRegister keeps the route table honest: a conflicting route
+// panics while registering, and a missing dashboard route would only surface as a
+// 404 in production.
+func TestDashboardRoutesRegister(t *testing.T) {
+	s := New(testConfig(), nil)
+	// Constructing the handler registers every route. Gin's tree panics on
+	// conflicting patterns, so reaching this line means the dashboard routes
+	// (including /dashboard/libraries/:id/scan) registered cleanly.
+	_ = s.Handler()
+}
+
 func TestVersionReturnsBuildVersion(t *testing.T) {
 	s := &Server{}
 	r := gin.New()

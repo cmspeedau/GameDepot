@@ -77,7 +77,13 @@ configuration, and the desktop can list it through the API.
 ## Phase 4: releases and depot
 
 - [~] Library sources, directory scan and version detection. Library CRUD works;
-      automatic scan and version detection arrive with the desktop phase.
+      automatic scan and version detection arrive with the desktop phase. The scan
+      half now exists: the depot package walks a source or library root through
+      `CollectFiles` (bounded, unsafe paths refused) and the dashboard exposes
+      `GET /dashboard/libraries/:id/scan`, which reports the catalog game versions
+      whose launch executable the library root contains. The version side is wired to
+      the existing version and launch records; automatic scheduling and desktop
+      consumption of scan results remain.
 - [x] Release build: 4 MiB chunks, SHA-256 over plaintext, AES-256-GCM per object,
       canonical manifest, manifest digest.
 - [x] Atomic publish: temp write, fsync, rename, manifest last.

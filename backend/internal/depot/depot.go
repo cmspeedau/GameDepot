@@ -115,18 +115,22 @@ func writeFileAtomic(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// BuildRelease walks sourceDir and publishes a gamedepot-release v1 into depotRoot.
-// onProgress is called with (doneBytes, totalBytes) as chunks are written.
-func BuildRelease(sourceDir, depotRoot string, onProgress func(int64, int64)) (string, error) {
-	sourceDir = filepath.Clean(sourceDir)
+// DepotFile is one file found under a scanned root, with its path relative to
+// that root.
+type DepotFile struct {
+	Abs  string
+	Rel  string
+	Size int64
+	Mode int
+}
 
-	type fileInfo struct {
-		abs  string
-		rel  string
-		size int64
-		mode int
-	}
-	var files []fileInfo
+// CollectFiles walks sourceDir and returns every regular file with its path
+// relative to sourceDir. Unsafe paths are refused and the walk is bounded by
+// MaxFiles and MaxTotalBytes, so a library root cannot be used to walk out of
+// its own tree or to exhaust memory on a huge tree.
+func CollectFiles(sourceDir string) ([]DepotFile, error) {
+	sourceDir = filepath.Clean(sourceDir)
+	var files []DepotFile
 	var totalSize int64
 
 	err := filepath.WalkDir(sourceDir, func(path string, d fs.DirEntry, err error) error {
@@ -151,7 +155,7 @@ func BuildRelease(sourceDir, depotRoot string, onProgress func(int64, int64)) (s
 		if !safePath(rel) {
 			return fmt.Errorf("unsafe path: %s", rel)
 		}
-		files = append(files, fileInfo{abs: path, rel: rel, size: info.Size(), mode: int(info.Mode() & 0o777)})
+		files = append(files, DepotFile{Abs: path, Rel: rel, Size: info.Size(), Mode: int(info.Mode() & 0o777)})
 		totalSize += info.Size()
 		if len(files) > MaxFiles {
 			return fmt.Errorf("too many files (max %d)", MaxFiles)
@@ -162,9 +166,23 @@ func BuildRelease(sourceDir, depotRoot string, onProgress func(int64, int64)) (s
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Rel < files[j].Rel })
+	return files, nil
+}
+
+// BuildRelease walks sourceDir and publishes a gamedepot-release v1 into depotRoot.
+// onProgress is called with (doneBytes, totalBytes) as chunks are written.
+func BuildRelease(sourceDir, depotRoot string, onProgress func(int64, int64)) (string, error) {
+	files, err := CollectFiles(sourceDir)
+	if err != nil {
 		return "", err
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+	var totalSize int64
+	for _, f := range files {
+		totalSize += f.Size
+	}
 
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
@@ -186,7 +204,7 @@ func BuildRelease(sourceDir, depotRoot string, onProgress func(int64, int64)) (s
 	}
 
 	for _, f := range files {
-		fh, err := os.Open(f.abs)
+		fh, err := os.Open(f.Abs)
 		if err != nil {
 			return "", err
 		}
@@ -262,10 +280,10 @@ func BuildRelease(sourceDir, depotRoot string, onProgress func(int64, int64)) (s
 		fh.Close()
 
 		manifest.Files = append(manifest.Files, ManifestFile{
-			Path:   f.rel,
-			Size:   f.size,
+			Path:   f.Rel,
+			Size:   f.Size,
 			SHA256: hex.EncodeToString(fileHasher.Sum(nil)),
-			Mode:   f.mode,
+			Mode:   f.Mode,
 			Chunks: chunks,
 		})
 	}

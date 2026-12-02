@@ -153,6 +153,7 @@ func (s *Server) Handler() http.Handler {
 	dash.GET("/libraries", s.handleLibrariesPage)
 	dash.POST("/libraries", s.handleCreateLibrary)
 	dash.POST("/libraries/:id/delete", s.handleDeleteLibrary)
+	dash.GET("/libraries/:id/scan", s.handleLibraryScan)
 	dash.GET("/releases/new", s.handlePublishPage)
 	dash.POST("/releases", s.handlePublishSubmit)
 	dash.GET("/tasks/:id", s.handleTaskPage)

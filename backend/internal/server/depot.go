@@ -64,6 +64,78 @@ func (s *Server) handleDeleteLibrary(c *gin.Context) {
 	c.Redirect(http.StatusFound, "/dashboard/libraries?flash=deleted")
 }
 
+// DetectedInstall pairs a catalog game version with the library file that proves
+// it is present, so a scan can answer what a library already has installed.
+type DetectedInstall struct {
+	GameID     string `json:"gameId"`
+	VersionID  string `json:"versionId"`
+	Executable string `json:"executable"`
+	Path       string `json:"path"`
+}
+
+// matchLibraryFile returns the scanned file that satisfies a launch
+// executable, if any. Executables are relative to the install root, so they are
+// compared against scanned relative paths.
+func matchLibraryFile(files []depot.DepotFile, executable string) (depot.DepotFile, bool) {
+	for _, f := range files {
+		if f.Rel == executable {
+			return f, true
+		}
+	}
+	return depot.DepotFile{}, false
+}
+
+// handleLibraryScan walks a library directory and reports which catalog game
+// versions have their launch executable on disk. It is the version detection
+// half of the library work: a scan that finds nothing simply means the library
+// root has no known game executables yet.
+func (s *Server) handleLibraryScan(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"code": "bad_request", "message": "bad library id"}})
+		return
+	}
+	lib, err := s.db.GetLibrary(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "not_found", "message": "library not found"}})
+		return
+	}
+	files, err := depot.CollectFiles(lib.Path)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "scan failed: " + err.Error()}})
+		return
+	}
+	games, err := s.db.ListGames(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "list games failed"}})
+		return
+	}
+	detections := []DetectedInstall{}
+	for _, g := range games {
+		versions, err := s.db.ListGameVersions(c.Request.Context(), g.ID)
+		if err != nil {
+			continue
+		}
+		for _, v := range versions {
+			launches, err := s.db.ListLaunchesForVersion(c.Request.Context(), v.ID)
+			if err != nil {
+				continue
+			}
+			for _, l := range launches {
+				if f, ok := matchLibraryFile(files, l.Executable); ok {
+					detections = append(detections, DetectedInstall{
+						GameID:     uuid.UUID(g.ID.Bytes).String(),
+						VersionID:  uuid.UUID(v.ID.Bytes).String(),
+						Executable: l.Executable,
+						Path:       f.Abs,
+					})
+				}
+			}
+		}
+	}
+	c.JSON(http.StatusOK, detections)
+}
+
 // ---------- publish ----------
 
 func (s *Server) handlePublishPage(c *gin.Context) {
