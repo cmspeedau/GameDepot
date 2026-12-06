@@ -47,6 +47,50 @@ Start PostgreSQL with the compose file in `deploy/` (`docker compose up -d db` f
 directory), or point `DATABASE_URL` at any PostgreSQL 13 or newer instance. To run the
 whole stack, including the server image, use `docker compose up -d --build`.
 
+### Building the Linux client artifact
+
+Version 1 ships the desktop client as one AppImage, so that is the only bundle target in
+`tauri.conf.json`. Pinning it rather than leaving `all` is deliberate: `all` also builds
+`.deb` and `.rpm`, and a `.rpm` needs `rpmbuild` present, so a machine that can build the
+shipped artifact would otherwise fail on one it does not ship.
+
+```bash
+cd desktop
+pnpm install
+pnpm tauri build
+```
+
+Prerequisites are the GTK and WebKit development libraries the client links against
+(`libwebkit2gtk-4.1-dev`, `libgtk-3-dev` and their dependencies on a Debian-family box),
+and network access the first time, because Tauri fetches `linuxdeploy` and its AppImage
+plugin instead of assuming they are installed.
+
+The result is
+`desktop/src-tauri/target/release/bundle/appimage/gamedepot_<version>_amd64.AppImage`.
+`target/` is ignored, so it is a build product, not a committed artifact.
+
+Expect something near 110 MB, which is not our code: an AppImage carries its own runtime,
+and the bundle is dominated by `libwebkit2gtk-4.1.so` (~94 MB),
+`libjavascriptcoregtk-4.1.so` (~39 MB) and ICU data (~31 MB). A `.deb` of the same app
+measured 3 MB in an earlier build, because it leaves those libraries to the host; it is
+no longer produced here, since v1 ships the AppImage. Shipping one trades download size
+for running on a distro nobody packaged for, which is the point of the decision.
+
+To inspect the artifact without a display server, unpack it rather than run it:
+
+```bash
+./gamedepot_<version>_amd64.AppImage --appimage-extract
+```
+
+Mounting one needs FUSE, which a container usually lacks; extraction needs neither, and
+`APPIMAGE_EXTRACT_AND_RUN=1` does the same for a run that must happen headless.
+
+Two checks are worth running on a fresh build. `ldd` on the extracted
+`usr/bin/gamedepot` should report nothing missing, which is what "carries its own
+runtime" means in practice; and running the AppImage with no `DISPLAY` should fail inside
+GTK rather than with a loader error, which shows the bundled libraries resolve. Both hold
+for `pnpm tauri build` output today.
+
 ## Branching
 
 - `main` is the default branch and should always build.
@@ -84,7 +128,7 @@ test: add manifest digest fixtures
 | Go code | `go build ./... && go vet ./... && go test ./...` |
 | SQL or queries | `sqlc generate`, then handler tests |
 | Dashboard templates | compile Tailwind, load the page, submit a form |
-| Desktop UI | `pnpm typecheck && pnpm build` |
+| Desktop UI | `pnpm build` (runs `vue-tsc --noEmit` first, then Vite) |
 | Desktop Rust | `cargo check && cargo test` |
 | Depot or manifest code | fixture tests, plus an integrity run |
 

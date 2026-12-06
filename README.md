@@ -85,6 +85,17 @@ To build:
 - Rust stable with the Tauri 2 prerequisites for your platform.
 - Tailwind CSS standalone CLI v4, or the desktop toolchain.
 
+To ship, version 1 is two artifacts:
+
+- **Server** — one Docker image. The binary embeds the dashboard assets and the
+  migrations, and the compose file in `deploy/` brings it up beside PostgreSQL.
+- **Desktop client** — one Linux AppImage, from `pnpm tauri build` in `desktop/`. It
+  carries its own WebKit and GTK runtime, so it is near 110 MB where a `.deb` of the same
+  app would be 3 MB; the macOS and Windows builds follow the first production run across
+  all systems rather than preceding it.
+
+`CONTRIBUTING.md` documents both commands and what each needs.
+
 ## Documentation
 
 | Document | Contents |

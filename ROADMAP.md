@@ -340,7 +340,23 @@ What ships, and in what shape. Decided 2026-12-06.
   PostgreSQL together.
 - **Desktop client: a Linux AppImage.** v1 ships one client artifact, for Linux. The
   server image and the AppImage are the whole production surface, and both are
-  self-hostable on the homelab host this project is for.
+  self-hostable on the homelab host this project is for. It comes from `pnpm tauri build`
+  in `desktop/`, and `tauri.conf.json` now names `appimage` as its only bundle target
+  instead of `all`: `all` also builds a `.rpm`, which needs `rpmbuild`, so a machine that
+  can produce the shipped artifact would fail on one it does not ship. Expect near
+  110 MB, because an AppImage carries its own WebKit and GTK runtime rather than
+  borrowing the host's — that independence is the reason to ship one, and why a `.deb`
+  of the same app measured 3 MB. It is a build product: `target/` is ignored and
+  nothing is committed.
+
+  Building it also showed the client still carried Tauri's template identity: the
+  binary was `app`, the desktop entry read "A Tauri App", and Categories was empty,
+  so an installed client would have presented itself as `app`. `mainBinaryName`, a
+  `Game` category and real descriptions are set now, and the bundle identifier moved
+  off the `.app` suffix Tauri warns conflicts with macOS bundle naming. That was safe
+  to change today and will not be later: nothing reads the identifier (state lives at
+  `config_dir()/gamedepot`, the keyring service is the literal `gamedepot-desktop`),
+  so once a client is installed these become migrations.
 - **Other client builds come later, gated on a production test.** macOS and Windows
   clients are built once the AppImage, the server image, and the store, save, runner and
   depot paths have all been run in production together. That is why the phase 5 and

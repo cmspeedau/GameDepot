@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "gamedepot",
+  "mainBinaryName": "gamedepot",
   "version": "0.1.0",
-  "identifier": "dev.gamedepot.app",
+  "identifier": "dev.gamedepot.desktop",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
@@ -25,7 +26,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "appimage"
+    ],
+    "category": "Game",
+    "shortDescription": "GameDepot desktop client",
+    "longDescription": "Install, play and back up the games in your own GameDepot library.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

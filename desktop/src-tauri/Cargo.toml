@@ -1,10 +1,10 @@
 [package]
 name = "app"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
+description = "GameDepot desktop client"
+authors = ["GameDepot contributors"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/cmspeedau/GameDepot"
 edition = "2024"
 rust-version = "1.90"
 
