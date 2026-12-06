@@ -193,34 +193,39 @@ not an error - a game with no recipe is launched by the client's own defaults.
   "gameId": "<uuid>",
   "versionId": "",
   "profile": {
-    "launch": {
-      "mode": "store_client",
-      "store": "uplay",
-      "handler": "uplay://launch/{app}/0",
-      "requires": ["client_installed", "client_signed_in"]
-    },
-    "runner": { "kind": "umu", "build": "GE-Proton9-27" },
-    "env": {}
+    "runner": "direct",
+    "exe": "game.sh",
+    "args": ["--windowed"],
+    "env": {"LANG": "en_US"},
+    "cwd": "",
+    "runnerId": "",
+    "storeClient": ""
   },
-  "source": "curated",
-  "compatibility": "untested",
-  "createdAt": "2026-11-18T09:30:00Z",
-  "updatedAt": "2026-11-18T09:30:00Z"
+  "source": "manual",
+  "compatibility": "works",
+  "createdAt": "2026-12-06T09:30:00Z",
+  "updatedAt": "2026-12-06T09:30:00Z"
 }
 ```
 
-`launch.mode` is `direct` (the file tree starts on its own, natively or through umu) or
-`store_client` (the provider's own client must start it, so entitlement stays the
-provider's answer - see ADR-0012). `source` is `curated` or `observed`. `compatibility` is
-`untested`, `works`, `works_with_tweaks` or `broken`, and is only ever set from a real
-attempt on a real prefix.
+`profile` is flat: `runner` is `direct`, `umu` or `store_client`; `exe` and `cwd` are
+paths **inside the install directory**, relative, and the client refuses absolute paths
+and traversal; `args` is never shell-expanded; `runnerId` and `storeClient` are required
+for the `umu` and `store_client` runners respectively. `args` and `env` are always an
+array and an object, never `null` — a nil Go slice marshals as `null`, and a client that
+cannot decode the profile cannot launch the game, so the server normalises both on write
+and on read. `source` records who wrote it: `manual` from the admin form, `client` when a
+compatibility report arrives with no recipe to attach to, or a provider name such as
+`ubisoft` when a store adapter seeded it.
 
-Two limits to know, both current rather than intended. `profile` is stored as an opaque
-document: the shape above is the agreed one (ADR-0012) but the server does not validate
-keys, and an unreadable profile is served as `null` rather than failing the request. And
-there is no write path yet - recipes are created by direct SQL today, and the desktop does
-not yet call this endpoint. The admin form and the client consumption are tracked in the
-roadmap.
+`compatibility` starts as `untested` and is otherwise whatever a client reported from a
+real launch attempt — in practice `works` or `broken`. The server stores the string
+without an enum check, so a client should treat unrecognised values as untested rather
+than assume a fixed set.
+
+The admin form is `POST /dashboard/games/{id}/recipe` (session, not bearer). A game with
+no recipe is a `404`, which is the normal case and not an error: the client falls back to
+its own defaults.
 
 ### `GET /api/v1/releases/{versionId}`
 

@@ -45,10 +45,10 @@ func (s *Server) handleGameRecipe(c *gin.Context) {
 		}
 	}
 
-	var profile any
-	if len(recipe.Profile) > 0 {
-		_ = json.Unmarshal(recipe.Profile, &profile)
-	}
+	// Re-marshal from the typed shape rather than passing the stored blob through:
+	// recipes written before the empty-collection fix still carry "args": null in the
+	// database, and a client cannot decode that.
+	profile := profileForResponse(recipe.Profile)
 	c.JSON(http.StatusOK, gin.H{
 		"id":     uuid.UUID(recipe.ID.Bytes).String(),
 		"gameId": uuid.UUID(recipe.GameID.Bytes).String(),
@@ -127,6 +127,37 @@ type RunnerProfile struct {
 
 var validRunners = map[string]bool{"direct": true, "umu": true, "store_client": true}
 
+// normalizeProfile replaces nil collections with empty ones so a profile always marshals
+// as "args": [] and "env": {}. Go writes a nil slice as JSON null, and the desktop cannot
+// decode null into a Vec — so a recipe saved with no arguments, which is the common case,
+// would break GET /api/v1/games/:id/recipe for every client.
+func normalizeProfile(p RunnerProfile) RunnerProfile {
+	if p.Args == nil {
+		p.Args = []string{}
+	}
+	if p.Env == nil {
+		p.Env = map[string]string{}
+	}
+	return p
+}
+
+// profileForResponse renders a stored profile blob for the client. A blob that parses is
+// re-marshalled from the typed shape so nulls become empty collections; one that does not
+// is served as found rather than failing the route, because a recipe the client can read
+// is better than a 500.
+func profileForResponse(raw []byte) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`{"runner":"direct","args":[],"env":{}}`)
+	}
+	if p, err := parseRunnerProfile(string(raw)); err == nil {
+		blob, marshalErr := json.Marshal(normalizeProfile(p))
+		if marshalErr == nil {
+			return blob
+		}
+	}
+	return json.RawMessage(raw)
+}
+
 // parseRunnerProfile validates and decodes a profile JSON blob.
 func parseRunnerProfile(raw string) (RunnerProfile, error) {
 	raw = strings.TrimSpace(raw)
@@ -187,6 +218,7 @@ func (s *Server) handleSaveRunnerRecipe(c *gin.Context) {
 			}
 		}
 	}
+	profile = normalizeProfile(profile)
 	if _, err := parseRunnerProfile(mustMarshal(profile)); err != nil {
 		c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape(err.Error()))
 		return

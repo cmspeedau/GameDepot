@@ -138,6 +138,21 @@ pub struct GameVersion {
     pub released_at: String,
 }
 
+/// Read a collection a Go server may send as JSON null.
+///
+/// A nil slice or map marshals as `null`, not as `[]` or `{}`, and `#[serde(default)]`
+/// only covers an absent key — a present null is a type error. GameDepot wrote
+/// `"args": null` for every recipe saved without arguments until the server side was
+/// fixed, and a client that cannot decode the recipe cannot launch the game, so both ends
+/// now tolerate the old shape.
+fn null_or_default<'d, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + serde::Deserialize<'d>,
+    D: serde::Deserializer<'d>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerProfile {
@@ -145,9 +160,9 @@ pub struct RunnerProfile {
     pub runner: String,
     #[serde(default)]
     pub exe: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_or_default")]
     pub args: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_or_default")]
     pub env: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub cwd: String,
@@ -630,5 +645,28 @@ mod save_dto_tests {
         let minimal: DetectedInstall = serde_json::from_slice(br#"{"gameId":"g1","versionId":"v1"}"#).unwrap();
         assert_eq!(minimal.path, "");
         assert_eq!(minimal.size, 0);
+    }
+
+    /// A recipe saved without arguments used to reach the client as `"args": null`,
+    /// because a nil Go slice marshals that way, and an undecodable profile means Play
+    /// fails before anything spawns. The server no longer writes nulls, but a client has
+    /// to survive talking to one that does.
+    #[test]
+    fn tolerates_null_collections_in_a_recipe() {
+        let recipe: RunnerRecipe = serde_json::from_slice(
+            br#"{"id":"r1","gameId":"g1","profile":{"runner":"direct","exe":"game.sh","args":null,"env":null,"cwd":""},"source":"manual","compatibility":"untested"}"#,
+        )
+        .expect("a null-bearing profile must still decode");
+        assert!(recipe.profile.args.is_empty());
+        assert!(recipe.profile.env.is_empty());
+        assert_eq!(recipe.profile.exe, "game.sh");
+
+        // Real values still arrive intact.
+        let filled: RunnerRecipe = serde_json::from_slice(
+            br#"{"id":"r1","gameId":"g1","profile":{"runner":"direct","exe":"game.sh","args":["--windowed"],"env":{"LANG":"en_US"}}}"#,
+        )
+        .expect("populated profile");
+        assert_eq!(filled.profile.args, vec!["--windowed".to_string()]);
+        assert_eq!(filled.profile.env.get("LANG").map(String::as_str), Some("en_US"));
     }
 }
