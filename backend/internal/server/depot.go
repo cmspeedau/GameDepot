@@ -475,6 +475,9 @@ func (s *Server) handleDepotObject(c *gin.Context) {
 	c.Header("Content-Type", "application/octet-stream")
 	c.Header("Accept-Ranges", "bytes")
 
+	// Range is a request header and must not be echoed on the response; the window it
+	// authorizes is carried by Content-Range alone.
+
 	if rangeHeader := c.GetHeader("Range"); rangeHeader != "" {
 		start, end, ok := parseRange(rangeHeader, total)
 		if !ok {
@@ -482,8 +485,7 @@ func (s *Server) handleDepotObject(c *gin.Context) {
 			c.Status(416)
 			return
 		}
-		c.Header("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-		c.Writer.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+		c.Header("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
 		c.Writer.WriteHeader(http.StatusPartialContent)
 		if _, err := f.Seek(start, io.SeekStart); err != nil {
 			c.Status(500)
