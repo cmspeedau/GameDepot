@@ -2,11 +2,16 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -215,6 +220,42 @@ func TestLiveLibraryScanDetectsAndPrunes(t *testing.T) {
 	}
 	firstSeen := found[0].FirstSeenAt
 
+	// The device-facing route has to serve the same rows, in the shape api.rs decodes.
+	served := func() []map[string]any {
+		gin.SetMode(gin.TestMode)
+		r := gin.New()
+		r.GET("/api/v1/library/detections", s.handleLibraryDetections)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/library/detections", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("detections status = %d, want 200", w.Code)
+		}
+		var all []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &all); err != nil {
+			t.Fatalf("detections body is not JSON: %v (%q)", err, w.Body.String())
+		}
+		var out []map[string]any
+		for _, d := range all {
+			if d["versionId"] == uuid.UUID(versionID.Bytes).String() {
+				out = append(out, d)
+			}
+		}
+		return out
+	}
+	got := served()
+	if len(got) != 1 {
+		t.Fatalf("the route served %d detections, want 1", len(got))
+	}
+	if got[0]["path"] != exe || got[0]["size"] != float64(len(body)) || got[0]["library"] != "scan "+suffix {
+		t.Errorf("served detection = %+v", got[0])
+	}
+	if got[0]["executable"] != rel {
+		t.Errorf("executable = %v, want the launch path %q", got[0]["executable"], rel)
+	}
+	if seen, _ := got[0]["lastSeenAt"].(string); !strings.HasSuffix(seen, "Z") {
+		t.Errorf("lastSeenAt = %q, want the UTC form the client parses", seen)
+	}
+
 	// A second pass over the same tree stays at one row and keeps its origin.
 	time.Sleep(2 * time.Millisecond)
 	if _, err := s.scanLibrary(ctx, lib, time.Now()); err != nil {
@@ -237,6 +278,9 @@ func TestLiveLibraryScanDetectsAndPrunes(t *testing.T) {
 	}
 	if left := mine(); len(left) != 0 {
 		t.Fatalf("after deleting the files %d detections remain, want 0", len(left))
+	}
+	if left := served(); len(left) != 0 {
+		t.Errorf("the route still serves %d detections after the files went, want 0", len(left))
 	}
 
 	// The scheduled entry point reports what it saw across every library.

@@ -135,6 +135,9 @@ mod tests {
         async fn library(&self) -> Result<Vec<LibraryItem>, ApiError> {
             unreachable!()
         }
+        async fn library_detections(&self) -> Result<Vec<crate::api::DetectedInstall>, ApiError> {
+            unreachable!()
+        }
         async fn game_versions(&self, _g: &str) -> Result<Vec<crate::api::GameVersion>, ApiError> {
             unreachable!()
         }

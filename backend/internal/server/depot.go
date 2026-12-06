@@ -221,6 +221,47 @@ func (s *Server) handleLibraryScan(c *gin.Context) {
 		fmt.Sprintf("%s: %d version(s) detected", lib.Name, len(detections))))
 }
 
+// handleLibraryDetections reports what the library scans found on the server's disk, so a
+// device can distinguish "I have this installed" from "the instance has these files
+// somewhere".
+//
+// It is deliberately a separate route rather than another field on /api/v1/library:
+// installedVersionId means this device installed the game and can launch it, and folding a
+// server-side detection into that would make an uninstalled game look launchable.
+func (s *Server) handleLibraryDetections(c *gin.Context) {
+	rows, err := s.db.ListLibraryDetections(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "list detections failed"}})
+		return
+	}
+	type item struct {
+		GameID      string `json:"gameId"`
+		GameName    string `json:"gameName"`
+		VersionID   string `json:"versionId"`
+		VersionName string `json:"versionName"`
+		Library     string `json:"library"`
+		Executable  string `json:"executable"`
+		Path        string `json:"path"`
+		Size        int64  `json:"size"`
+		LastSeenAt  string `json:"lastSeenAt"`
+	}
+	out := make([]item, 0, len(rows))
+	for _, d := range rows {
+		out = append(out, item{
+			GameID:      uuidOf(d.GameID),
+			GameName:    d.GameName,
+			VersionID:   uuidOf(d.VersionID),
+			VersionName: d.VersionName,
+			Library:     d.LibraryName,
+			Executable:  d.Executable,
+			Path:        d.Path,
+			Size:        d.Size,
+			LastSeenAt:  timeOf(d.LastSeenAt),
+		})
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 // ---------- publish ----------
 
 func (s *Server) handlePublishPage(c *gin.Context) {

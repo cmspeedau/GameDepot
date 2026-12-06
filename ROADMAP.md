@@ -94,8 +94,11 @@ configuration, and the desktop can list it through the API.
       rather than answering a page with JSON. Verified live with a 5s interval: three
       passes left one row whose first_seen predates its last_seen, and deleting the files
       took the count to zero on the next pass. Guarded by `GAMEDEPOT_LIVE_DB=1`, checked
-      to fail when the prune is removed. The desktop does not read these rows yet — it
-      reports its own installs through the API — which is the library item under phase 5.
+      to fail when the prune is removed. Consumed on the desktop through
+      `GET /api/v1/library/detections` (documented in `docs/CLIENT-API.md`), verified end
+      to end: a paired device's bearer token, the server's JSON, and this repo's
+      `HttpApiClient` decoding into `DetectedInstall` — behind
+      `cargo test --test live_detections -- --ignored`.
 - [x] Release build: 4 MiB chunks, SHA-256 over plaintext, AES-256-GCM per object,
       canonical manifest, manifest digest.
 - [x] Atomic publish: temp write, fsync, rename, manifest last.
@@ -129,12 +132,18 @@ integrity check passes on a fresh publish.
       session (and OS keyring) has not exercised it.
 - [x] Tauri command and state layer. `AppState` (mutex-guarded SQLite store, settings,
       keyring) is managed and exposed via `settings_get/set`, `pair_*`, `signed_in`,
-      `sign_out`, `library_list`, `install_version`, `install_game`,
-      `launch_installed`, `playtime_report`.
+      `sign_out`, `library_list`, `library_detections`, `install_version`,
+      `install_game`, `launch_installed`, `playtime_report`.
 - [~] Library fetch with local install state in SQLite. The install store (`store.rs`)
-      and the API client (`api.rs`, `ApiClient` trait over reqwest) are built; the store
-      is fully tested, the reqwest transport compiles but is exercised only against a
-      live server.
+      and the API client (`api.rs`, `ApiClient` trait over reqwest) are built, and the
+      fetch now also pulls `GET /api/v1/library/detections` so the library view can say a
+      title is "On server" — kept apart from `installedVersionId` on purpose, because a
+      detection is the instance having the files somewhere, not this device being able to
+      launch them, and a failed fetch leaves the view working. The store is fully tested;
+      the reqwest transport is exercised live for the detections route
+      (`cargo test --test live_detections -- --ignored`, run against this repo's server
+      with a paired device's token), leaving the install-path object fetch to
+      `live_roundtrip.rs` once a release is published.
 - [~] Resumable download: parallel chunks, verify, decrypt, write, retry with backoff.
       `download::ensure_objects` (bounded concurrency, decrypt-verify before marking
       done, exponential backoff, cache resume) and `assemble_from_cache` are tested with

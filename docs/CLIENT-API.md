@@ -130,6 +130,37 @@ Games the user can access, with the installed version id if present:
 ]
 ```
 
+### `GET /api/v1/library/detections`
+
+What the server's library scans found on its own disk. Instance-wide, not per device:
+
+```json
+[
+  {
+    "gameId": "<uuid>",
+    "gameName": "Game",
+    "versionId": "<uuid>",
+    "versionName": "1.2.0",
+    "library": "Shared drive",
+    "executable": "Game.app/Contents/MacOS/Game",
+    "path": "/mnt/games/Game.app/Contents/MacOS/Game",
+    "size": 123456,
+    "lastSeenAt": "2026-12-06T09:32:03Z"
+  }
+]
+```
+
+An empty array means nothing has been detected yet, including on an instance where
+`GAMEDEPOT_SCAN_INTERVAL` is left at its default of `0` (scanning off). A client should
+treat a fetch failure as "no information" rather than as an error state, so an older
+server without this route still shows a working library.
+
+**This is not install state.** `installedVersionId` on `/api/v1/library` means *this
+device* has the game and can launch it. A detection means the instance has matching files
+somewhere in a library root, which is context for the user, not a licence to launch. The
+desktop shows such a title as "On server" — distinct from both "Installed" and "Not
+installed" — and never merges the two.
+
 ### `GET /api/v1/games/{id}`
 
 Full game record.

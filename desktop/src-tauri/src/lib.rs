@@ -44,6 +44,7 @@ pub fn run() {
             commands::sign_out,
             commands::signed_in,
             commands::library_list,
+            commands::library_detections,
             commands::install_version,
             commands::install_game,
             commands::launch_installed,

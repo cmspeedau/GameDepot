@@ -97,6 +97,32 @@ pub struct LibraryItem {
     pub installed_version_id: Option<String>,
 }
 
+/// A game version the server's library scans found on disk, from
+/// `GET /api/v1/library/detections`.
+///
+/// This is not install state. It says the instance has these files somewhere in a library
+/// root; `LibraryItem::installed_version_id` is what says this device can launch them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedInstall {
+    pub game_id: String,
+    #[serde(default)]
+    pub game_name: String,
+    pub version_id: String,
+    #[serde(default)]
+    pub version_name: String,
+    #[serde(default)]
+    pub library: String,
+    #[serde(default)]
+    pub executable: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default)]
+    pub last_seen_at: String,
+}
+
 /// One published version of a game, as listed by `GET /api/v1/games/:id/versions`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,6 +245,7 @@ pub trait ApiClient: Send + Sync {
     async fn claim_pairing(&self, code: &str) -> Result<PairingClaim, ApiError>;
     async fn me(&self) -> Result<Me, ApiError>;
     async fn library(&self) -> Result<Vec<LibraryItem>, ApiError>;
+    async fn library_detections(&self) -> Result<Vec<DetectedInstall>, ApiError>;
     async fn game_versions(&self, game_id: &str) -> Result<Vec<GameVersion>, ApiError>;
     async fn recipe(&self, game_id: &str) -> Result<RunnerRecipe, ApiError>;
     async fn report_install(&self, game_id: &str, version_id: &str) -> Result<(), ApiError>;
@@ -327,6 +354,11 @@ impl ApiClient for HttpApiClient {
 
     async fn library(&self) -> Result<Vec<LibraryItem>, ApiError> {
         let rb = self.apply_auth(self.http.get(self.url("/api/v1/library")));
+        self.send_json(rb).await
+    }
+
+    async fn library_detections(&self) -> Result<Vec<DetectedInstall>, ApiError> {
+        let rb = self.apply_auth(self.http.get(self.url("/api/v1/library/detections")));
         self.send_json(rb).await
     }
 
@@ -573,5 +605,30 @@ mod save_dto_tests {
         assert_eq!(v.seq, 2);
         let s: SaveSlot = serde_json::from_slice(br#"{"id":"x","gameId":"g","slotIndex":0,"label":"l","headVersionId":null}"#).unwrap();
         assert!(s.head_version_id.is_none());
+    }
+
+    /// The key names are the Go server's json tags on the detections DTO, and
+    /// TestLiveLibraryScanDetectsAndPrunes asserts the same names against a real response.
+    /// If either side renames one, a test fails on that side.
+    #[test]
+    fn parses_library_detections() {
+        let rows: Vec<DetectedInstall> = serde_json::from_slice(
+            br#"[{"gameId":"g1","gameName":"Timberborn","versionId":"v1","versionName":"1.0","library":"LAN","executable":"Game.app/Contents/MacOS/Game","path":"/library/Game.app/Contents/MacOS/Game","size":56863,"lastSeenAt":"2026-12-06T09:32:03Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].game_name, "Timberborn");
+        assert_eq!(rows[0].version_name, "1.0");
+        assert_eq!(rows[0].library, "LAN");
+        assert_eq!(rows[0].size, 56863);
+        assert_eq!(rows[0].last_seen_at, "2026-12-06T09:32:03Z");
+
+        // An instance with nothing scanned yet answers an empty list, and a row missing
+        // optional fields must still decode rather than fail the whole call.
+        let empty: Vec<DetectedInstall> = serde_json::from_slice(b"[]").unwrap();
+        assert!(empty.is_empty());
+        let minimal: DetectedInstall = serde_json::from_slice(br#"{"gameId":"g1","versionId":"v1"}"#).unwrap();
+        assert_eq!(minimal.path, "");
+        assert_eq!(minimal.size, 0);
     }
 }

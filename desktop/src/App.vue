@@ -10,6 +10,17 @@ type LibraryItem = {
   coverUrl: string | null;
   installedVersionId: string | null;
 };
+type DetectedInstall = {
+  gameId: string;
+  gameName: string;
+  versionId: string;
+  versionName: string;
+  library: string;
+  executable: string;
+  path: string;
+  size: number;
+  lastSeenAt: string;
+};
 type PairingInitiate = { code: string; expiresAt: string };
 type InstallReport = { files: string[]; bytes: number; skipped: string[] };
 type RootInfo = { label: string; path: string; recursive: boolean; exists: boolean };
@@ -58,6 +69,15 @@ const downloadsOpen = ref(false);
 
 const tags = ref<string[]>([]);
 
+// What the server's library scans found. Supplementary: a detection means the instance has
+// the files somewhere, not that this device can launch them, so a failure to fetch them
+// leaves the library view alone untouched.
+const detections = ref<DetectedInstall[]>([]);
+
+function detected(gameId: string): DetectedInstall | undefined {
+  return detections.value.find((d) => d.gameId === gameId);
+}
+
 async function refresh() {
   busy.value = true;
   error.value = "";
@@ -66,6 +86,12 @@ async function refresh() {
     status.value = me.value ? `Signed in as ${me.value.username}` : "Not signed in";
     if (me.value) {
       library.value = await invoke<LibraryItem[]>("library_list");
+      try {
+        detections.value = await invoke<DetectedInstall[]>("library_detections");
+      } catch {
+        // An instance that has never scanned, or predates the route, still has a library.
+        detections.value = [];
+      }
       if (!library.value.some((g) => g.id === saveGame.value)) {
         saveGame.value = "";
         saveRoots.value = null;
@@ -75,6 +101,7 @@ async function refresh() {
       tags.value = [];
     } else {
       library.value = [];
+      detections.value = [];
       saveGame.value = "";
       saveRoots.value = null;
       saveVersions.value = [];
@@ -272,7 +299,7 @@ onMounted(async () => {
           <div v-if="viewMode === 'grid'" class="grid">
             <article v-for="g in filtered()" :key="g.id" class="card" @click="selectGame(g.id)">
               <div class="cover" :style="{ background: '#2a475e' }">
-                <span class="badge">{{ g.installedVersionId ? 'Installed' : 'Not installed' }}</span>
+                <span class="badge">{{ g.installedVersionId ? 'Installed' : detected(g.id) ? 'On server' : 'Not installed' }}</span>
                 <img v-if="g.coverUrl" :src="g.coverUrl" alt="" style="width:100%;height:100%;object-fit:cover;position:absolute;inset:0" />
                 <span v-else style="font-weight:700">{{ initials(g.name) }}</span>
               </div>
@@ -296,7 +323,7 @@ onMounted(async () => {
                 <div class="name">{{ g.name }}</div>
                 <div class="meta">{{ g.summary || 'No description' }}</div>
               </div>
-              <span class="badge" :class="g.installedVersionId ? 'ok' : 'warn'">{{ g.installedVersionId ? 'Installed' : 'Not installed' }}</span>
+              <span class="badge" :class="g.installedVersionId ? 'ok' : (detected(g.id) ? '' : 'warn')">{{ g.installedVersionId ? 'Installed' : detected(g.id) ? 'On server' : 'Not installed' }}</span>
               <button class="btn-play" :disabled="busyGame !== ''" @click.stop="playGame(g)">{{ actionLabel(g) }}</button>
             </div>
           </div>
@@ -318,7 +345,11 @@ onMounted(async () => {
                   <span v-else style="font-weight:700;font-size:20px">{{ initials(selectedGame()?.name || '') }}</span>
                 </div>
                 <div class="gd-details">
-                  <div class="field"><span class="k">Status</span><span class="v badge">{{ selectedGame()?.installedVersionId ? 'Installed' : 'Not installed' }}</span></div>
+                  <div class="field"><span class="k">Status</span><span class="v badge">{{ selectedGame()?.installedVersionId ? 'Installed' : (selectedGame() && detected(selectedGame()!.id)) ? 'On server' : 'Not installed' }}</span></div>
+                  <div v-if="selectedGame() && !selectedGame()!.installedVersionId && detected(selectedGame()!.id)" class="field">
+                    <span class="k">In library</span>
+                    <span class="v">{{ detected(selectedGame()!.id)!.library }} · {{ detected(selectedGame()!.id)!.path }}</span>
+                  </div>
                   <div class="field"><span class="k">Summary</span><span class="v">{{ selectedGame()?.summary || '-' }}</span></div>
                 </div>
               </div>

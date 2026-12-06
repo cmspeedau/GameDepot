@@ -408,6 +408,7 @@ mod tests {
         async fn claim_pairing(&self, _c: &str) -> Result<PairingClaim, ApiError> { unreachable!() }
         async fn me(&self) -> Result<Me, ApiError> { unreachable!() }
         async fn library(&self) -> Result<Vec<LibraryItem>, ApiError> { unreachable!() }
+        async fn library_detections(&self) -> Result<Vec<crate::api::DetectedInstall>, ApiError> { unreachable!() }
         async fn game_versions(&self, _g: &str) -> Result<Vec<crate::api::GameVersion>, ApiError> { unreachable!() }
         async fn recipe(&self, _g: &str) -> Result<crate::api::RunnerRecipe, ApiError> { unreachable!() }
         async fn report_install(&self, _g: &str, _v: &str) -> Result<(), ApiError> { unreachable!() }
@@ -560,6 +561,7 @@ mod tests {
         async fn claim_pairing(&self, _c: &str) -> Result<PairingClaim, ApiError> { unreachable!() }
         async fn me(&self) -> Result<Me, ApiError> { unreachable!() }
         async fn library(&self) -> Result<Vec<LibraryItem>, ApiError> { unreachable!() }
+        async fn library_detections(&self) -> Result<Vec<crate::api::DetectedInstall>, ApiError> { unreachable!() }
         async fn game_versions(&self, _g: &str) -> Result<Vec<crate::api::GameVersion>, ApiError> { unreachable!() }
         async fn recipe(&self, _g: &str) -> Result<crate::api::RunnerRecipe, ApiError> { unreachable!() }
         async fn report_install(&self, _g: &str, _v: &str) -> Result<(), ApiError> { unreachable!() }

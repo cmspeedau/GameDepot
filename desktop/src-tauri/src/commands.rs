@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use crate::api::{ApiClient, LibraryItem, Me, PairingClaim, PairingInitiate, RunnerRecipe};
+use crate::api::{ApiClient, DetectedInstall, LibraryItem, Me, PairingClaim, PairingInitiate, RunnerRecipe};
 use crate::auth;
 use crate::config::Settings;
 use crate::download::SystemSleeper;
@@ -66,6 +66,14 @@ pub async fn signed_in(state: State<'_, AppState>) -> Result<Option<Me>, String>
 #[tauri::command]
 pub async fn library_list(state: State<'_, AppState>) -> Result<Vec<LibraryItem>, String> {
     state.client()?.library().await.map_err(e)
+}
+
+/// What the server's library scans found on its disk. Read-only context for the library
+/// view: a detection says the instance has these files somewhere, not that this device can
+/// launch them, so it must never be merged into install state.
+#[tauri::command]
+pub async fn library_detections(state: State<'_, AppState>) -> Result<Vec<DetectedInstall>, String> {
+    state.client()?.library_detections().await.map_err(e)
 }
 
 #[tauri::command]
