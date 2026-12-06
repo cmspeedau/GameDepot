@@ -84,7 +84,7 @@ For a patch or minor release within the compatible line:
 
 ## Scheduled maintenance
 
-The server runs two background jobs and logs a summary line each time:
+The server runs these background jobs and logs a summary line each time:
 
 - **Integrity** (`GAMEDEPOT_INTEGRITY_INTERVAL`, default 24h): re-verifies every stored
   release manifest against the depot, the same check the dashboard runs per release.
@@ -93,8 +93,17 @@ The server runs two background jobs and logs a summary line each time:
 - **Cleanup** (`GAMEDEPOT_CLEANUP_INTERVAL`, default 1h): deletes expired pairing codes
   and expired sessions. It never touches object storage; depot objects are append-only
   and are only removed by explicit release deletion.
+- **Library scan** (`GAMEDEPOT_SCAN_INTERVAL`, default `0`, meaning off): walks every
+  library root and records which catalog versions have their launch executable on disk,
+  so version detection works without anyone opening the dashboard. It defaults to off
+  because a whole game library is the largest read this server performs, and a new
+  instance should not start walking terabytes unprompted. Each pass stamps what it
+  found, so files removed from a library stop being reported on the next pass rather
+  than lingering as phantom installs. Results are listed on the Libraries page. A
+  library root that cannot be read is logged and skipped, so one dead mount does not
+  stop the rest.
 
-Both jobs are safe to leave on a single instance; nothing in them is cluster aware, so
+These jobs are safe to leave on a single instance; nothing in them is cluster aware, so
 disable them on all but one replica if you ever run more than one.
 - After the new process starts, confirm `GET /api/v1/version` reports the version you
   deployed and `GET /api/v1/ready` returns `200`. The boot log line `listening` carries

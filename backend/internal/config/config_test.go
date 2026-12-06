@@ -18,6 +18,7 @@ func baseEnv(t *testing.T) {
 	t.Setenv("GAMEDEPOT_CLEANUP_INTERVAL", "")
 	t.Setenv("GAMEDEPOT_METADATA", "")
 	t.Setenv("METADATA_TIMEOUT", "")
+	t.Setenv("GAMEDEPOT_SCAN_INTERVAL", "")
 }
 
 func TestStoreEnabledRequiresKey(t *testing.T) {
@@ -112,6 +113,39 @@ func TestMetadataDefaultsAndOverride(t *testing.T) {
 		t.Setenv("METADATA_TIMEOUT", bad)
 		if _, err := Load(); err == nil {
 			t.Errorf("METADATA_TIMEOUT=%q must be refused", bad)
+		}
+	}
+}
+
+func TestScanIntervalDefaultsOff(t *testing.T) {
+	baseEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unlike the other intervals this one starts silent: walking a whole library root is
+	// the most expensive job in the server, so the operator opts in.
+	if cfg.ScanInterval != 0 {
+		t.Fatalf("default ScanInterval = %v, want 0 (off)", cfg.ScanInterval)
+	}
+	t.Setenv("GAMEDEPOT_SCAN_INTERVAL", "30m")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ScanInterval != 30*time.Minute {
+		t.Fatalf("override = %v, want 30m", cfg.ScanInterval)
+	}
+	t.Setenv("GAMEDEPOT_SCAN_INTERVAL", "0")
+	cfg, err = Load()
+	if err != nil || cfg.ScanInterval != 0 {
+		t.Fatalf("0 must disable the loop, got %v / %v", cfg.ScanInterval, err)
+	}
+	// A negative value would panic time.NewTicker, so it has to fail at boot instead.
+	for _, bad := range []string{"-1h", "soon"} {
+		t.Setenv("GAMEDEPOT_SCAN_INTERVAL", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("GAMEDEPOT_SCAN_INTERVAL=%q must be refused", bad)
 		}
 	}
 }

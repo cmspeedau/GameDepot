@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -37,7 +39,18 @@ func (s *Server) stagingRoot() string {
 
 func (s *Server) handleLibrariesPage(c *gin.Context) {
 	libs, _ := s.db.ListLibraries(c.Request.Context())
-	s.render(c, "libraries.html", gin.H{"Title": "Libraries", "Libraries": libs})
+	detections, _ := s.db.ListLibraryDetections(c.Request.Context())
+	byLibrary := map[string][]db.ListLibraryDetectionsRow{}
+	for _, d := range detections {
+		key := uuid.UUID(d.LibraryID.Bytes).String()
+		byLibrary[key] = append(byLibrary[key], d)
+	}
+	s.render(c, "libraries.html", gin.H{
+		"Title":      "Libraries",
+		"Libraries":  libs,
+		"Detections": byLibrary,
+		"Scanning":   s.cfg.ScanInterval > 0,
+	})
 }
 
 func (s *Server) handleCreateLibrary(c *gin.Context) {
@@ -87,55 +100,125 @@ func matchLibraryFile(files []depot.DepotFile, executable string) (depot.DepotFi
 	return depot.DepotFile{}, false
 }
 
-// handleLibraryScan walks a library directory and reports which catalog game
-// versions have their launch executable on disk. It is the version detection
-// half of the library work: a scan that finds nothing simply means the library
-// root has no known game executables yet.
-func (s *Server) handleLibraryScan(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"code": "bad_request", "message": "bad library id"}})
-		return
-	}
-	lib, err := s.db.GetLibrary(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "not_found", "message": "library not found"}})
-		return
-	}
+// scanLibrary walks one library root and records every catalog version whose launch
+// executable is present, then drops the rows this pass did not stamp. started is the
+// moment the pass began: a row seen now is stamped after it, and a row last seen before
+// it means the file is gone, so a deleted game stops being reported as installed instead
+// of lingering forever.
+//
+// It returns what the pass found. A library root that matches nothing is not an error;
+// it just means the directory holds no known launch executable yet.
+func (s *Server) scanLibrary(ctx context.Context, lib db.Library, started time.Time) ([]DetectedInstall, error) {
+	// Truncate to the microsecond Postgres actually stores. A nanosecond-precision bound
+	// can compare greater than the timestamp this same pass wrote, which would delete the
+	// detection the moment it was recorded.
+	started = started.Truncate(time.Microsecond)
 	files, err := depot.CollectFiles(lib.Path)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "scan failed: " + err.Error()}})
-		return
+		return nil, err
 	}
-	games, err := s.db.ListGames(c.Request.Context())
+	games, err := s.db.ListGames(ctx)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "list games failed"}})
-		return
+		return nil, err
 	}
 	detections := []DetectedInstall{}
 	for _, g := range games {
-		versions, err := s.db.ListGameVersions(c.Request.Context(), g.ID)
+		versions, err := s.db.ListGameVersions(ctx, g.ID)
 		if err != nil {
 			continue
 		}
 		for _, v := range versions {
-			launches, err := s.db.ListLaunchesForVersion(c.Request.Context(), v.ID)
+			launches, err := s.db.ListLaunchesForVersion(ctx, v.ID)
 			if err != nil {
 				continue
 			}
 			for _, l := range launches {
-				if f, ok := matchLibraryFile(files, l.Executable); ok {
-					detections = append(detections, DetectedInstall{
-						GameID:     uuid.UUID(g.ID.Bytes).String(),
-						VersionID:  uuid.UUID(v.ID.Bytes).String(),
-						Executable: l.Executable,
-						Path:       f.Abs,
-					})
+				f, ok := matchLibraryFile(files, l.Executable)
+				if !ok {
+					continue
 				}
+				if err := s.db.UpsertLibraryDetection(ctx, db.UpsertLibraryDetectionParams{
+					LibraryID:  lib.ID,
+					GameID:     g.ID,
+					VersionID:  v.ID,
+					Executable: l.Executable,
+					Path:       f.Abs,
+					Size:       f.Size,
+				}); err != nil {
+					continue
+				}
+				detections = append(detections, DetectedInstall{
+					GameID:     uuid.UUID(g.ID.Bytes).String(),
+					VersionID:  uuid.UUID(v.ID.Bytes).String(),
+					Executable: l.Executable,
+					Path:       f.Abs,
+				})
 			}
 		}
 	}
-	c.JSON(http.StatusOK, detections)
+	// A stale-row failure only means an old detection survives one more pass, which the
+	// next pass corrects. It must not throw away the detections just recorded.
+	if err := s.db.DeleteStaleLibraryDetections(ctx, db.DeleteStaleLibraryDetectionsParams{
+		LibraryID:  lib.ID,
+		LastSeenAt: pgtype.Timestamptz{Time: started, Valid: true},
+	}); err != nil {
+		slog.ErrorContext(ctx, "prune library detections", "library", lib.Name, "err", err)
+	}
+	return detections, nil
+}
+
+// LibraryScanReport summarizes a pass over every library source.
+type LibraryScanReport struct {
+	Libraries  int
+	Scanned    int
+	Detections int
+}
+
+// RunLibraryScan is the scheduled half of version detection: an operator drops files
+// into a library directory and the next pass records which catalog versions they
+// satisfy, with no dashboard click involved. A library that cannot be walked is logged
+// and skipped so one unreadable path does not stop the rest.
+func (s *Server) RunLibraryScan(ctx context.Context) (LibraryScanReport, error) {
+	libs, err := s.db.ListLibraries(ctx)
+	if err != nil {
+		return LibraryScanReport{}, err
+	}
+	report := LibraryScanReport{Libraries: len(libs)}
+	for _, lib := range libs {
+		started := time.Now()
+		detections, err := s.scanLibrary(ctx, lib, started)
+		if err != nil {
+			slog.ErrorContext(ctx, "library scan", "library", lib.Name, "path", lib.Path, "err", err)
+			continue
+		}
+		report.Scanned++
+		report.Detections += len(detections)
+	}
+	return report, nil
+}
+
+// handleLibraryScan scans one library on demand and reports the count back through the
+// page, which lists the persisted detections. It is a dashboard route, so it redirects
+// like every other dashboard action rather than answering a page with JSON.
+func (s *Server) handleLibraryScan(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.String(400, "bad id")
+		return
+	}
+	lib, err := s.db.GetLibrary(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
+	if err != nil {
+		c.Redirect(http.StatusFound, "/dashboard/libraries?flash="+urlEscape("library not found"))
+		return
+	}
+	detections, err := s.scanLibrary(c.Request.Context(), lib, time.Now())
+	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "library scan", "library", lib.Name, "err", err)
+		c.Redirect(http.StatusFound, "/dashboard/libraries?flash="+urlEscape("scan failed: "+err.Error()))
+		return
+	}
+	c.Redirect(http.StatusFound, "/dashboard/libraries?flash="+urlEscape(
+		fmt.Sprintf("%s: %d version(s) detected", lib.Name, len(detections))))
 }
 
 // ---------- publish ----------

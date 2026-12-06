@@ -156,6 +156,17 @@ type Library struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type LibraryDetection struct {
+	LibraryID   pgtype.UUID
+	GameID      pgtype.UUID
+	VersionID   pgtype.UUID
+	Executable  string
+	Path        string
+	Size        int64
+	FirstSeenAt pgtype.Timestamptz
+	LastSeenAt  pgtype.Timestamptz
+}
+
 type Object struct {
 	ID          pgtype.UUID
 	Sha256      []byte

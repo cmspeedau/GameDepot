@@ -106,6 +106,20 @@ func (q *Queries) DeleteRelease(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
+const deleteStaleLibraryDetections = `-- name: DeleteStaleLibraryDetections :exec
+DELETE FROM library_detections WHERE library_id = $1 AND last_seen_at < $2
+`
+
+type DeleteStaleLibraryDetectionsParams struct {
+	LibraryID  pgtype.UUID
+	LastSeenAt pgtype.Timestamptz
+}
+
+func (q *Queries) DeleteStaleLibraryDetections(ctx context.Context, arg DeleteStaleLibraryDetectionsParams) error {
+	_, err := q.db.Exec(ctx, deleteStaleLibraryDetections, arg.LibraryID, arg.LastSeenAt)
+	return err
+}
+
 const getLibrary = `-- name: GetLibrary :one
 SELECT id, name, path, kind, created_at FROM libraries WHERE id = $1
 `
@@ -230,6 +244,63 @@ func (q *Queries) ListLibraries(ctx context.Context) ([]Library, error) {
 	return items, nil
 }
 
+const listLibraryDetections = `-- name: ListLibraryDetections :many
+SELECT ld.library_id, ld.game_id, ld.version_id, ld.executable, ld.path, ld.size,
+       ld.first_seen_at, ld.last_seen_at, l.name AS library_name,
+       g.name AS game_name, v.name AS version_name
+FROM library_detections ld
+JOIN libraries l ON l.id = ld.library_id
+JOIN games g ON g.id = ld.game_id
+JOIN game_versions v ON v.id = ld.version_id
+ORDER BY l.name ASC, g.name ASC, ld.executable ASC
+`
+
+type ListLibraryDetectionsRow struct {
+	LibraryID   pgtype.UUID
+	GameID      pgtype.UUID
+	VersionID   pgtype.UUID
+	Executable  string
+	Path        string
+	Size        int64
+	FirstSeenAt pgtype.Timestamptz
+	LastSeenAt  pgtype.Timestamptz
+	LibraryName string
+	GameName    string
+	VersionName string
+}
+
+func (q *Queries) ListLibraryDetections(ctx context.Context) ([]ListLibraryDetectionsRow, error) {
+	rows, err := q.db.Query(ctx, listLibraryDetections)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLibraryDetectionsRow
+	for rows.Next() {
+		var i ListLibraryDetectionsRow
+		if err := rows.Scan(
+			&i.LibraryID,
+			&i.GameID,
+			&i.VersionID,
+			&i.Executable,
+			&i.Path,
+			&i.Size,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.LibraryName,
+			&i.GameName,
+			&i.VersionName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReleasesForGame = `-- name: ListReleasesForGame :many
 SELECT id, game_id, version_id, digest, total_size, published_at
 FROM releases WHERE game_id = $1 ORDER BY published_at DESC
@@ -269,4 +340,35 @@ func (q *Queries) ListReleasesForGame(ctx context.Context, gameID pgtype.UUID) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertLibraryDetection = `-- name: UpsertLibraryDetection :exec
+INSERT INTO library_detections (library_id, game_id, version_id, executable, path, size)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (library_id, version_id, executable) DO UPDATE SET
+    game_id = EXCLUDED.game_id,
+    path = EXCLUDED.path,
+    size = EXCLUDED.size,
+    last_seen_at = now()
+`
+
+type UpsertLibraryDetectionParams struct {
+	LibraryID  pgtype.UUID
+	GameID     pgtype.UUID
+	VersionID  pgtype.UUID
+	Executable string
+	Path       string
+	Size       int64
+}
+
+func (q *Queries) UpsertLibraryDetection(ctx context.Context, arg UpsertLibraryDetectionParams) error {
+	_, err := q.db.Exec(ctx, upsertLibraryDetection,
+		arg.LibraryID,
+		arg.GameID,
+		arg.VersionID,
+		arg.Executable,
+		arg.Path,
+		arg.Size,
+	)
+	return err
 }

@@ -7,7 +7,8 @@ Status: `[x]` done, `[ ]` not started, `[~]` in progress.
 
 Phases 0 through 6 are substantially complete; phase 7 (breadth) is in progress.
 Phase 3 is complete: the admin lists now paginate, search and swap as HTMX
-fragments. Phase 1's remaining item is closed by that work.
+fragments. Phase 1's remaining item is closed by that work. Phase 4 is closed as
+well: library scans run on a schedule and record what they find.
 
 ## Phase 0: foundations
 
@@ -76,14 +77,25 @@ configuration, and the desktop can list it through the API.
 
 ## Phase 4: releases and depot
 
-- [~] Library sources, directory scan and version detection. Library CRUD works;
-      automatic scan and version detection arrive with the desktop phase. The scan
-      half now exists: the depot package walks a source or library root through
-      `CollectFiles` (bounded, unsafe paths refused) and the dashboard exposes
-      `GET /dashboard/libraries/:id/scan`, which reports the catalog game versions
-      whose launch executable the library root contains. The version side is wired to
-      the existing version and launch records; automatic scheduling and desktop
-      consumption of scan results remain.
+- [x] Library sources, directory scan and version detection. The depot package walks a
+      source or library root through `CollectFiles` (bounded, unsafe paths refused), the
+      libraries page links a per-library scan, and the scan is now automatic as well:
+      `RunLibraryScan` walks every library root on `GAMEDEPOT_SCAN_INTERVAL` and records
+      what it found in `library_detections` (migration 00011), keyed on
+      (library, version, executable) so a version reachable through two launch options is
+      two separate proofs. Off by default — walking a whole game library is the largest
+      read this server performs, so an instance starts quiet and the operator opts in.
+      Each pass stamps what it saw, so a file deleted from a library stops being
+      reported instead of lingering as a phantom install; the bound is truncated to the
+      microsecond Postgres stores, otherwise the stamp written during a pass can fall
+      behind it and be pruned in the same breath. A root that cannot be read is logged
+      and skipped, so one dead mount does not stop the rest. The libraries page lists
+      path and last-seen time, and the on-demand route redirects back with the count
+      rather than answering a page with JSON. Verified live with a 5s interval: three
+      passes left one row whose first_seen predates its last_seen, and deleting the files
+      took the count to zero on the next pass. Guarded by `GAMEDEPOT_LIVE_DB=1`, checked
+      to fail when the prune is removed. The desktop does not read these rows yet — it
+      reports its own installs through the API — which is the library item under phase 5.
 - [x] Release build: 4 MiB chunks, SHA-256 over plaintext, AES-256-GCM per object,
       canonical manifest, manifest digest.
 - [x] Atomic publish: temp write, fsync, rename, manifest last.

@@ -24,6 +24,13 @@ type Config struct {
 	CleanupInterval     time.Duration
 	StoreUpdateInterval time.Duration
 
+	// ScanInterval schedules library scans. It defaults to zero, meaning off, unlike the
+	// other intervals: walking a whole game library is the most expensive job here and
+	// can read terabytes of directory entries, so an instance starts quiet and the
+	// operator turns it on deliberately. A negative value is refused because a ticker
+	// would panic on it.
+	ScanInterval time.Duration
+
 	// Store ingestion (phase 7). StoreEnabled gates the provider routes;
 	// CredentialKey is the raw GAMEDEPOT_CREDENTIAL_KEY value used to seal stored
 	// store credentials, empty when unset.
@@ -97,6 +104,16 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("invalid GAMEDEPOT_STORE_UPDATE_INTERVAL: %w", err)
 		}
 		c.StoreUpdateInterval = d
+	}
+	if v := os.Getenv("GAMEDEPOT_SCAN_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return c, fmt.Errorf("invalid GAMEDEPOT_SCAN_INTERVAL: %w", err)
+		}
+		if d < 0 {
+			return c, fmt.Errorf("invalid GAMEDEPOT_SCAN_INTERVAL %q: negative intervals are not allowed, use 0 to disable", v)
+		}
+		c.ScanInterval = d
 	}
 	if v := os.Getenv("GAMEDEPOT_STORE"); v != "" {
 		b, err := strconv.ParseBool(v)

@@ -140,6 +140,32 @@ func main() {
 		slog.Info("store update check started", "interval", cfg.StoreUpdateInterval.String())
 	}
 
+	// Scans run on the tick only, never at boot: a library root can hold terabytes and
+	// the walk must not delay the dashboard coming up, the same reason the first integrity
+	// pass is deferred.
+	if cfg.ScanInterval > 0 {
+		go func() {
+			ticker := time.NewTicker(cfg.ScanInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					report, err := srv.RunLibraryScan(ctx)
+					if err != nil {
+						slog.ErrorContext(ctx, "library scan", "err", err)
+						continue
+					}
+					slog.InfoContext(ctx, "library scan complete",
+						"libraries", report.Libraries, "scanned", report.Scanned,
+						"detections", report.Detections)
+				}
+			}
+		}()
+		slog.Info("library scan scheduled", "interval", cfg.ScanInterval.String())
+	}
+
 	httpServer := &http.Server{
 		Addr:         ":" + cfg.Port,
 		Handler:      srv.Handler(),

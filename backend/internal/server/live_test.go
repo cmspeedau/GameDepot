@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -105,6 +106,146 @@ func TestLiveCompanyRolesPersist(t *testing.T) {
 	got = roles()
 	if !got["developer"] || got["publisher"] {
 		t.Fatalf("after unlinking publisher roles = %v, want developer only", got)
+	}
+}
+
+// TestLiveLibraryScanDetectsAndPrunes drives the scan against a real database and a
+// real directory tree, gated with GAMEDEPOT_LIVE_DB=1.
+//
+// None of this is visible to a fake. Two passes over the same file must update the one
+// row keyed (library_id, version_id, executable) rather than accumulate a row per scan;
+// a file removed from disk must stop being reported, which depends on last_seen_at
+// landing after the pass bound rather than being truncated away by it; and the walk has
+// to match a launch executable relative to the library root the way the on-demand route
+// promises.
+func TestLiveLibraryScanDetectsAndPrunes(t *testing.T) {
+	if os.Getenv("GAMEDEPOT_LIVE_DB") != "1" {
+		t.Skip("set GAMEDEPOT_LIVE_DB=1 and DATABASE_URL to check against a real database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	s := New(testConfig(), pool)
+
+	const rel = "Game.app/Contents/MacOS/Game"
+	root := t.TempDir()
+	exe := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("not a real binary, only bytes for the walk to find")
+	if err := os.WriteFile(exe, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	suffix := uuid.NewString()[:8]
+	libraryID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	gameID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	versionID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	if _, err := s.db.CreateLibrary(ctx, db.CreateLibraryParams{
+		ID: libraryID, Name: "scan " + suffix, Path: root, Kind: "directory",
+	}); err != nil {
+		t.Fatalf("create library: %v", err)
+	}
+	if _, err := s.db.CreateGame(ctx, db.CreateGameParams{
+		ID: gameID, Slug: "scan-" + suffix, Name: "Scan Game " + suffix,
+	}); err != nil {
+		t.Fatalf("create game: %v", err)
+	}
+	if _, err := s.db.CreateGameVersion(ctx, db.CreateGameVersionParams{
+		ID: versionID, GameID: gameID, Name: "1.0", Platform: "macos",
+	}); err != nil {
+		t.Fatalf("create version: %v", err)
+	}
+	if _, err := s.db.CreateLaunch(ctx, db.CreateLaunchParams{
+		ID: pgtype.UUID{Bytes: uuid.New(), Valid: true}, VersionID: versionID,
+		Platform: "macos", Name: "play", Executable: rel,
+		// arguments is text[] NOT NULL, and a nil slice reaches Postgres as SQL NULL
+		// rather than the empty array the column default would have supplied.
+		Arguments: []string{},
+	}); err != nil {
+		t.Fatalf("create launch: %v", err)
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM games WHERE id = $1", gameID)
+		_, _ = pool.Exec(ctx, "DELETE FROM libraries WHERE id = $1", libraryID)
+	}()
+
+	lib, err := s.db.GetLibrary(ctx, libraryID)
+	if err != nil {
+		t.Fatalf("get library: %v", err)
+	}
+	mine := func() []db.ListLibraryDetectionsRow {
+		rows, err := s.db.ListLibraryDetections(ctx)
+		if err != nil {
+			t.Fatalf("list detections: %v", err)
+		}
+		var out []db.ListLibraryDetectionsRow
+		for _, r := range rows {
+			if r.LibraryID == libraryID && r.VersionID == versionID {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+
+	if _, err := s.scanLibrary(ctx, lib, time.Now()); err != nil {
+		t.Fatalf("first scan: %v", err)
+	}
+	found := mine()
+	if len(found) != 1 {
+		t.Fatalf("after the first scan there are %d rows, want 1", len(found))
+	}
+	if found[0].Path != exe {
+		t.Errorf("path = %q, want %q", found[0].Path, exe)
+	}
+	if found[0].Size != int64(len(body)) {
+		t.Errorf("size = %d, want %d", found[0].Size, len(body))
+	}
+	if found[0].GameName != "Scan Game "+suffix || found[0].VersionName != "1.0" {
+		t.Errorf("joined names = %q / %q", found[0].GameName, found[0].VersionName)
+	}
+	firstSeen := found[0].FirstSeenAt
+
+	// A second pass over the same tree stays at one row and keeps its origin.
+	time.Sleep(2 * time.Millisecond)
+	if _, err := s.scanLibrary(ctx, lib, time.Now()); err != nil {
+		t.Fatalf("second scan: %v", err)
+	}
+	again := mine()
+	if len(again) != 1 {
+		t.Fatalf("re-scanning produced %d rows, want 1", len(again))
+	}
+	if !again[0].FirstSeenAt.Time.Equal(firstSeen.Time) {
+		t.Errorf("first_seen_at moved on re-scan: %v then %v", firstSeen.Time, again[0].FirstSeenAt.Time)
+	}
+
+	// Remove the file and the claim has to go with it.
+	if err := os.RemoveAll(filepath.Join(root, "Game.app")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.scanLibrary(ctx, lib, time.Now()); err != nil {
+		t.Fatalf("third scan: %v", err)
+	}
+	if left := mine(); len(left) != 0 {
+		t.Fatalf("after deleting the files %d detections remain, want 0", len(left))
+	}
+
+	// The scheduled entry point reports what it saw across every library.
+	report, err := s.RunLibraryScan(ctx)
+	if err != nil {
+		t.Fatalf("scheduled scan: %v", err)
+	}
+	if report.Libraries == 0 || report.Scanned == 0 {
+		t.Fatalf("scan report = %+v, want libraries walked", report)
 	}
 }
 
