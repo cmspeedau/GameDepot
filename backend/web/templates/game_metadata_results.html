@@ -5,16 +5,18 @@
 {{else if not .Hits}}
 <p class="text-sm text-zinc-500">No {{.Provider}} match for &ldquo;{{.Query}}&rdquo;. Fill the form in by hand instead &mdash; that always works, with or without a provider.</p>
 {{else}}
-<p class="text-sm text-zinc-400 mb-2">{{len .Hits}} match(es) from {{.Provider}}. Applying copies the title, summary, description, release date, cover, developers, publishers and genres onto this game; every field stays editable afterwards.</p>
+<p class="text-sm text-zinc-400 mb-2">{{len .Hits}} match(es) from {{.Provider}}. {{if .Create}}Creating copies the title, summary, description, release date, cover, developers, publishers and genres into a new entry{{else}}Applying copies the title, summary, description, release date, cover, developers, publishers and genres onto this game{{end}}; every field stays editable afterwards.</p>
 <ul class="space-y-2">
   {{range .Hits}}
   <li class="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2">
     <span class="text-sm text-zinc-200">{{.Title}}</span>
     <span class="font-mono text-xs text-zinc-500">{{.ID}}</span>
-    <form method="post" action="/dashboard/games/{{$.GameID}}/metadata/apply" class="ml-auto">
+    <form method="post"
+          action="{{if $.Create}}/dashboard/games/from-metadata{{else}}/dashboard/games/{{$.GameID}}/metadata/apply{{end}}" class="ml-auto">
       <input type="hidden" name="_csrf" value="{{$.CSRF}}">
       <input type="hidden" name="id" value="{{.ID}}">
-      <button class="rounded bg-lime-600 px-3 py-1 text-xs font-medium transition hover:bg-lime-500">Apply</button>
+      {{if $.Create}}<input type="hidden" name="query" value="{{$.Query}}">{{end}}
+      <button class="rounded bg-lime-600 px-3 py-1 text-xs font-medium transition hover:bg-lime-500">{{if $.Create}}Create{{else}}Apply{{end}}</button>
     </form>
   </li>
   {{end}}

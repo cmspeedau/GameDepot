@@ -285,12 +285,34 @@ backup.
       while carrying a `role` column, so a self-published title lost its publisher
       silently under `LinkGameCompany`'s `ON CONFLICT DO NOTHING`. Migration 00010
       widens the key to include role, guarded by a `GAMEDEPOT_LIVE_DB=1` test that
-      fails against the old constraint. Remaining: providers beyond Steam, and offering
-      a lookup when a game is created rather than only on explicit apply.
-- [ ] Cache node for LAN and offline use (see below).
+      fails against the old constraint. Verified live again through the create path:
+      creating from Steam's app 1062090 lands the title, summary, release date, cover as
+      a content-addressed object, both Mechanistry roles and three genre tags, and a
+      second attempt on a taken slug is refused back on the form. Remaining: providers
+      beyond Steam.
+- [ ] Cache node for LAN and offline use. Deferred past version 1 by decision: v1 ships
+      before any cache work starts (see the future-ideas section).
 
 Exit criteria: a store title ingests without a local copy, and a save round-trips
 between two devices.
+
+## Version 1 delivery
+
+What ships, and in what shape. Decided 2026-12-06.
+
+- **Server: one Docker image.** Already built and covered by phase 6 — the binary embeds
+  the dashboard assets and the migrations, and compose brings up the server and
+  PostgreSQL together.
+- **Desktop client: a Linux AppImage.** v1 ships one client artifact, for Linux. The
+  server image and the AppImage are the whole production surface, and both are
+  self-hostable on the homelab host this project is for.
+- **Other client builds come later, gated on a production test.** macOS and Windows
+  clients are built once the AppImage, the server image, and the store, save, runner and
+  depot paths have all been run in production together. That is why the phase 5 and
+  phase 7 items needing a live launch or a second platform still read `[~]`: they are
+  waiting on that test, not on code. It is also why the Windows and macOS cloud-save path
+  templates are written and unit-tested but unproven on real hosts.
+- **The cache node lands after v1**, not with it.
 
 ## Version 2
 
@@ -374,8 +396,10 @@ pull bytes locally instead of over the WAN.
 - Pin games so they are never evicted. Everything else stays LRU.
 - Node status view: disk usage, what is resident, cache hit and miss statistics.
 
-**Placement:** after the depot and desktop client work, alongside the breadth phase.
-The cache is useful only once releases and object reads are stable.
+**Placement:** after version 1. Decided 2026-12-06: v1 lands before any cache work
+starts, so this stays an idea on the list rather than a phase, and no v1 exit criterion
+depends on it. The cache is useful only once releases and object reads are stable, and
+they are: see "Version 1 delivery".
 
 **Design decision to settle first:** cache per chunk or per whole file. Per chunk is
 what makes pre-caching and deduplication cheap, and the protocol already streams in

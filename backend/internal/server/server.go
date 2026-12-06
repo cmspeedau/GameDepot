@@ -145,6 +145,8 @@ func (s *Server) Handler() http.Handler {
 	dash.POST("/games/:id/versions", s.handleCreateVersion)
 	dash.GET("/games/:id/metadata/search", s.handleGameMetadataSearch)
 	dash.POST("/games/:id/metadata/apply", s.handleGameMetadataApply)
+	dash.GET("/metadata/search", s.handleMetadataSearch)
+	dash.POST("/games/from-metadata", s.handleGameCreateFromMetadata)
 	dash.POST("/games/:id/recipe", s.handleSaveRunnerRecipe)
 	dash.POST("/games/:id/recipe/delete", s.handleDeleteRunnerRecipe)
 	dash.POST("/versions/:id/launches", s.handleCreateLaunch)

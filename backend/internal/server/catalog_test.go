@@ -187,3 +187,99 @@ func TestGamePageMetadataPanelRenders(t *testing.T) {
 		}
 	}
 }
+
+// TestCreateModeFragmentRenders covers the same fragment driven from the create page,
+// where there is no game to apply onto: it must post a new entry instead, and carry the
+// typed query so a match with no title still produces a nameable row.
+func TestCreateModeFragmentRenders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "game_metadata_results.html", gin.H{
+		"Query":    "Timberborn",
+		"Create":   true,
+		"Provider": "steam",
+		"Hits": []metadata.Candidate{
+			{ID: "1062090", Title: "Timberborn"},
+		},
+		"CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("create-mode fragment: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`action="/dashboard/games/from-metadata"`,
+		`name="query" value="Timberborn"`,
+		`name="id" value="1062090"`,
+		"Create",
+		"Creating copies",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("create-mode fragment missing %q", want)
+		}
+	}
+	if strings.Contains(out, "metadata/apply") {
+		t.Error("create mode must not point at the apply route")
+	}
+
+	// Apply mode stays the default and must not lose its game id.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "game_metadata_results.html", gin.H{
+		"GameID":   "8d75ac0f-5950-4eb2-af9a-926e9e17baa1",
+		"Query":    "Timberborn",
+		"Provider": "steam",
+		"Hits":     []metadata.Candidate{{ID: "1062090", Title: "Timberborn"}},
+		"CSRF":     "token-abc",
+	}); err != nil {
+		t.Fatalf("apply-mode fragment: %v", err)
+	}
+	out = buf.String()
+	if !strings.Contains(out, `action="/dashboard/games/8d75ac0f-5950-4eb2-af9a-926e9e17baa1/metadata/apply"`) {
+		t.Error("apply mode must post to the game's apply route")
+	}
+	if !strings.Contains(out, ">Apply<") || strings.Contains(out, "from-metadata") {
+		t.Error("apply mode must offer Apply, not Create")
+	}
+}
+
+// TestGameFormPageMetadataPanelRenders covers the create page, the other half of looking a
+// title up when a game is created rather than only afterwards.
+func TestGameFormPageMetadataPanelRenders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "game_form.html", gin.H{
+		"Title": "New game", "MetadataProvider": "steam", "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("game_form.html: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`hx-get="/dashboard/metadata/search"`,
+		`hx-target="#game-metadata-results"`,
+		"Add from steam",
+		"Or enter the details by hand",
+		`action="/dashboard/games"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("create page missing %q", want)
+		}
+	}
+
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "game_form.html", gin.H{
+		"Title": "New game", "MetadataProvider": "", "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("create page without a provider: %v", err)
+	}
+	out = buf.String()
+	if strings.Contains(out, "metadata/search") {
+		t.Error("without a provider the create page must not offer a lookup")
+	}
+	// The hand-entry form is the fallback, so it has to stay the whole page.
+	if !strings.Contains(out, `action="/dashboard/games"`) || !strings.Contains(out, `name="name"`) {
+		t.Error("manual creation must still work with no provider configured")
+	}
+}

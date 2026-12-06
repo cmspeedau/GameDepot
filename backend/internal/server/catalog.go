@@ -22,6 +22,7 @@ import (
 
 	"github.com/cmspeedau/gamedepot/internal/auth"
 	db "github.com/cmspeedau/gamedepot/internal/database/db"
+	"github.com/cmspeedau/gamedepot/internal/metadata"
 )
 
 // ---------- objects ----------
@@ -248,7 +249,16 @@ func (s *Server) handleGamesPage(c *gin.Context) {
 func (s *Server) handleGameNew(c *gin.Context) {
 	companies, _ := s.db.ListCompanies(c.Request.Context())
 	tags, _ := s.db.ListTags(c.Request.Context())
-	s.render(c, "game_form.html", gin.H{"Title": "New game", "Companies": companies, "Tags": tags})
+	provider := ""
+	if s.metadata != nil {
+		provider = s.metadata.Name()
+	}
+	s.render(c, "game_form.html", gin.H{
+		"Title":            "New game",
+		"Companies":        companies,
+		"Tags":             tags,
+		"MetadataProvider": provider,
+	})
 }
 
 func (s *Server) handleGameCreate(c *gin.Context) {
@@ -480,8 +490,21 @@ func (s *Server) handleGameMetadataSearch(c *gin.Context) {
 		c.String(400, "bad id")
 		return
 	}
+	s.renderMetadataSearch(c, id.String())
+}
+
+// handleMetadataSearch is the same lookup for the create page, where there is no game yet
+// to apply onto: the fragment offers Create and the chosen match becomes the new row.
+func (s *Server) handleMetadataSearch(c *gin.Context) {
+	s.renderMetadataSearch(c, "")
+}
+
+// renderMetadataSearch answers a lookup box with a fragment of candidates. It is a GET so
+// a failed attempt costs nothing to retry, and it never writes — applying or creating is
+// the separate, explicit action.
+func (s *Server) renderMetadataSearch(c *gin.Context, gameID string) {
 	query := strings.TrimSpace(c.Query("q"))
-	data := gin.H{"GameID": id.String(), "Query": query}
+	data := gin.H{"GameID": gameID, "Query": query, "Create": gameID == ""}
 	if s.metadata == nil {
 		data["Error"] = "No metadata provider is configured. Edit the fields by hand."
 		s.render(c, "game_metadata_results.html", data)
@@ -528,13 +551,14 @@ func (s *Server) handleGameMetadataApply(c *gin.Context) {
 		return
 	}
 
+	coverID, coverNote := s.metadataCover(c.Request.Context(), result)
 	params := db.UpdateGameParams{
 		ID:            gameID,
 		Slug:          game.Slug,
 		Name:          game.Name,
 		Summary:       game.Summary,
 		Description:   game.Description,
-		CoverObjectID: game.CoverObjectID,
+		CoverObjectID: coverID,
 		ReleasedAt:    game.ReleasedAt,
 	}
 	if result.Title != "" {
@@ -549,28 +573,99 @@ func (s *Server) handleGameMetadataApply(c *gin.Context) {
 	if result.ReleasedAt != nil {
 		params.ReleasedAt = pgtype.Timestamptz{Time: *result.ReleasedAt, Valid: true}
 	}
-	coverNote := ""
-	if result.CoverURL != "" {
-		if objectID, err := s.importObjectFromURL(c.Request.Context(), result.CoverURL); err != nil {
-			coverNote = "; cover not downloaded: " + err.Error()
-		} else {
-			params.CoverObjectID = pgtype.UUID{Bytes: objectID, Valid: true}
-		}
-	}
 	if err := s.db.UpdateGame(c.Request.Context(), params); err != nil {
 		c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape("save failed: "+err.Error()))
 		return
 	}
-	s.replaceCompaniesByName(c.Request.Context(), id, "developer", result.Developers)
-	s.replaceCompaniesByName(c.Request.Context(), id, "publisher", result.Publishers)
-	s.replaceTagsByName(c.Request.Context(), id, result.Genres)
-	_ = s.db.SetGameMetadataRef(c.Request.Context(), db.SetGameMetadataRefParams{
+	s.metadataRelations(c.Request.Context(), id, result)
+	s.setMetadataRef(c.Request.Context(), gameID, externalID)
+	flash := "metadata applied from " + s.metadata.Name() + ": " + params.Name + coverNote
+	c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape(flash))
+}
+
+// handleGameCreateFromMetadata creates a catalog entry from a provider match, so adding a
+// known game is a search and a choice rather than eight empty fields typed by hand. The
+// operator still picked the match, which is what keeps a provider non-authoritative: a
+// wrong title is refused before it can become a row.
+func (s *Server) handleGameCreateFromMetadata(c *gin.Context) {
+	if s.metadata == nil {
+		c.Redirect(http.StatusFound, "/dashboard/games/new?flash="+urlEscape("no metadata provider is configured"))
+		return
+	}
+	externalID := strings.TrimSpace(c.PostForm("id"))
+	result, err := s.metadata.Fetch(c.Request.Context(), externalID)
+	if err != nil {
+		c.Redirect(http.StatusFound, "/dashboard/games/new?flash="+urlEscape("lookup failed: "+err.Error()))
+		return
+	}
+	// A match with no title cannot name a row, so the typed query is the fallback rather
+	// than an invented one.
+	name := strings.TrimSpace(result.Title)
+	if name == "" {
+		name = strings.TrimSpace(c.PostForm("query"))
+	}
+	if name == "" {
+		c.Redirect(http.StatusFound, "/dashboard/games/new?flash="+urlEscape("the provider returned no title to name the game with"))
+		return
+	}
+	slug := slugify(name)
+	id := uuid.New()
+	coverID, coverNote := s.metadataCover(c.Request.Context(), result)
+	if _, err := s.db.CreateGame(c.Request.Context(), db.CreateGameParams{
+		ID:            pgtype.UUID{Bytes: id, Valid: true},
+		Slug:          slug,
+		Name:          name,
+		Summary:       result.Summary,
+		Description:   result.Description,
+		CoverObjectID: coverID,
+		ReleasedAt:    timestamptzPtr(result.ReleasedAt),
+	}); err != nil {
+		c.Redirect(http.StatusFound, "/dashboard/games/new?flash="+urlEscape(
+			"create failed, a game with that slug may already exist: "+slug))
+		return
+	}
+	s.metadataRelations(c.Request.Context(), id, result)
+	s.setMetadataRef(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true}, externalID)
+	c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape(
+		"created from "+s.metadata.Name()+": "+name+coverNote))
+}
+
+// metadataCover imports a provider's artwork into the object store so catalog art stays
+// local and offline. A failure comes back as a note rather than an error: a missing cover
+// is not a reason to refuse the rest of a match.
+func (s *Server) metadataCover(ctx context.Context, result metadata.Game) (pgtype.UUID, string) {
+	if result.CoverURL == "" {
+		return pgtype.UUID{}, ""
+	}
+	objectID, err := s.importObjectFromURL(ctx, result.CoverURL)
+	if err != nil {
+		return pgtype.UUID{}, "; cover not downloaded: " + err.Error()
+	}
+	return pgtype.UUID{Bytes: objectID, Valid: true}, ""
+}
+
+// metadataRelations records the companies and genres a provider named. Both write paths
+// end here, so a game cannot gain provider provenance without its people and genres.
+func (s *Server) metadataRelations(ctx context.Context, gameID uuid.UUID, result metadata.Game) {
+	s.replaceCompaniesByName(ctx, gameID, "developer", result.Developers)
+	s.replaceCompaniesByName(ctx, gameID, "publisher", result.Publishers)
+	s.replaceTagsByName(ctx, gameID, result.Genres)
+}
+
+func (s *Server) setMetadataRef(ctx context.Context, gameID pgtype.UUID, externalID string) {
+	_ = s.db.SetGameMetadataRef(ctx, db.SetGameMetadataRefParams{
 		ID:               gameID,
 		MetadataProvider: s.metadata.Name(),
 		MetadataID:       externalID,
 	})
-	flash := "metadata applied from " + s.metadata.Name() + ": " + params.Name + coverNote
-	c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape(flash))
+}
+
+// timestamptzPtr maps a provider date, which may be absent, onto the column type.
+func timestamptzPtr(t *time.Time) pgtype.Timestamptz {
+	if t == nil {
+		return pgtype.Timestamptz{}
+	}
+	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
 
 // replaceCompaniesByName resolves provider names to company rows, creating any that
