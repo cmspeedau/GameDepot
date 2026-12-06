@@ -31,10 +31,12 @@ type Config struct {
 	// would panic on it.
 	ScanInterval time.Duration
 
-	// Store ingestion (phase 7). StoreEnabled gates the provider routes;
-	// CredentialKey is the raw GAMEDEPOT_CREDENTIAL_KEY value used to seal stored
-	// store credentials, empty when unset.
-	StoreEnabled  bool
+	// CredentialKey is the raw GAMEDEPOT_CREDENTIAL_KEY value used to seal stored store
+	// credentials, empty when unset. It is the only switch store ingestion has: without a
+	// key there is nowhere safe to put a token, so the surface cannot work at all. There
+	// used to be a separate GAMEDEPOT_STORE flag as well; it was a name carried over from
+	// an earlier project, where it meant a public storefront page, and here it only added
+	// a second way to turn the feature off.
 	CredentialKey string
 
 	// Metadata lookup (phase 7). Enabled turns on the optional provider used from
@@ -43,6 +45,11 @@ type Config struct {
 	MetadataEnabled bool
 	MetadataTimeout time.Duration
 }
+
+// HasCredentialKey reports whether a sealing key was supplied. Store ingestion needs no
+// separate enable flag: without a key there is nowhere safe to write a token, so the
+// absence of one is the only honest reason the surface is off.
+func (c Config) HasCredentialKey() bool { return c.CredentialKey != "" }
 
 func Load() (Config, error) {
 	c := Config{
@@ -115,13 +122,6 @@ func Load() (Config, error) {
 		}
 		c.ScanInterval = d
 	}
-	if v := os.Getenv("GAMEDEPOT_STORE"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return c, fmt.Errorf("invalid GAMEDEPOT_STORE: %w", err)
-		}
-		c.StoreEnabled = b
-	}
 	if v := os.Getenv("GAMEDEPOT_METADATA"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -137,19 +137,13 @@ func Load() (Config, error) {
 		c.MetadataTimeout = time.Duration(ms) * time.Millisecond
 	}
 	c.CredentialKey = strings.TrimSpace(os.Getenv("GAMEDEPOT_CREDENTIAL_KEY"))
-	// Validate the key's shape at boot rather than at the first credential write: the
-	// rest of the server treats a missing key as "store off", and a malformed key is
-	// indistinguishable from a missing one unless it is checked here.
+	// Validate the key's shape at boot rather than at the first credential write: a
+	// malformed key is indistinguishable from a missing one to everything downstream, and
+	// a silently disabled store surface is worse than a refused start.
 	if c.CredentialKey != "" {
 		if _, err := secrets.ParseKey(c.CredentialKey); err != nil {
 			return c, err
 		}
-	}
-
-	// Store features cannot run without a sealing key: credentials would have to be
-	// stored in plaintext. Fail at boot rather than at the first connection save.
-	if c.StoreEnabled && c.CredentialKey == "" {
-		return c, fmt.Errorf("GAMEDEPOT_STORE requires GAMEDEPOT_CREDENTIAL_KEY (32 bytes, hex or base64)")
 	}
 
 	if c.DatabaseURL == "" {

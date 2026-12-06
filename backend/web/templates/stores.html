@@ -14,6 +14,14 @@
     {{template "flash" .}}
     <p class="text-sm text-zinc-400 mb-6">Discover owned products and review their metadata before adding them. Discovery never publishes or downloads content by itself.</p>
 
+    {{if .Unconfigured}}
+    <div class="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
+      <h2 class="font-medium text-amber-300 mb-1">No credential key configured</h2>
+      <p class="text-zinc-400 mb-2">Connecting a store account means keeping that account's tokens, so this surface needs a sealing key before it will accept one. Set <span class="font-mono text-zinc-200">GAMEDEPOT_CREDENTIAL_KEY</span> to 32 random bytes, hex or base64 — <span class="font-mono text-zinc-200">openssl rand -hex 32</span> — and restart.</p>
+      <p class="text-zinc-500">Rotating or removing the key orphans every stored credential, so existing connections stop working until you sign in again. Nothing else about this instance changes: games, libraries, releases and cloud saves do not use it.</p>
+    </div>
+    {{else}}
+
     <div class="flex gap-2 flex-wrap mb-4" role="tablist" aria-label="Stores">
       <a href="#gog" class="store-tab">GOG</a>
       <a href="#epic" class="store-tab">Epic Games Store</a>
@@ -119,6 +127,7 @@
         <p class="text-sm text-zinc-500">Loading&hellip;</p>
       </div>
     </section>
+    {{end}}
   </main>
   <style>
     .store-tab { display:inline-flex; align-items:center; padding:0.375rem 0.75rem; border-radius:0.5rem; color:#a1a1aa; font-size:0.875rem; font-weight:500; background:#27272a; border:1px solid #3f3f46; transition:color .15s,border-color .15s; }

@@ -35,20 +35,21 @@ type storeView struct {
 	UpdatedAt   string
 }
 
-// storesReady reports whether the store surface can work: enabled by config and
-// backed by a usable credential key. The dashboard uses it to hide the entry point
-// rather than link to a page that would only explain why it is unavailable.
+// storesReady reports whether the store surface can work. A credential key is the whole
+// condition: a connection whose tokens cannot be sealed is a liability rather than a
+// feature, so the absence of a key is the only honest reason this is off. The dashboard
+// uses it to hide the entry point rather than link to a page that could only explain
+// itself.
 func (s *Server) storesReady() bool {
-	return s.cfg.StoreEnabled && s.secrets.Enabled()
+	return s.secrets.Enabled()
 }
 
+// storeEnabled guards the routes that read or write provider state. 503 rather than 404:
+// the endpoints exist, and the failure is configuration the operator can fix in one line.
 func (s *Server) storeEnabled(c *gin.Context) bool {
-	if !s.cfg.StoreEnabled {
-		c.String(http.StatusNotFound, "store features are disabled; set GAMEDEPOT_STORE=true")
-		return false
-	}
 	if !s.secrets.Enabled() {
-		c.String(http.StatusServiceUnavailable, "GAMEDEPOT_CREDENTIAL_KEY is not set, so store credentials cannot be stored")
+		c.String(http.StatusServiceUnavailable,
+			"store ingestion needs GAMEDEPOT_CREDENTIAL_KEY (32 bytes, hex or base64) to seal stored credentials")
 		return false
 	}
 	return true
@@ -75,7 +76,11 @@ func maskConnection(row db.StoreConnection) storeView {
 // handleStoresPage lists store connections and, for GOG, the entitled library with an
 // ingest action per title.
 func (s *Server) handleStoresPage(c *gin.Context) {
-	if !s.storeEnabled(c) {
+	// The page renders whether or not a key exists: an operator looking for this surface
+	// should be told the one variable they need rather than handed a bare status string.
+	// The connect, library and ingest routes keep the strict guard.
+	if !s.secrets.Enabled() {
+		s.render(c, "stores.html", gin.H{"Title": "Store connections", "Unconfigured": true})
 		return
 	}
 	rows, err := s.db.ListStoreConnections(c.Request.Context())

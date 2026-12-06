@@ -182,7 +182,7 @@ func (s *Server) Handler() http.Handler {
 	dash.POST("/releases/:digest/verify", s.handleVerifyRelease)
 	dash.POST("/objects", s.handleObjectUpload)
 
-	// Store accounts and ingestion (gated on GAMEDEPOT_STORE + a credential key).
+	// Store accounts and ingestion (available when GAMEDEPOT_CREDENTIAL_KEY is set).
 	dash.GET("/stores", s.handleStoresPage)
 	dash.POST("/stores/gog/connect", s.handleGogConnect)
 	dash.GET("/stores/gog/library", s.handleGogLibrary)

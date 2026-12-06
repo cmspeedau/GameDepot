@@ -26,6 +26,10 @@ services:
       LIBRARY: /library
       LOG_LEVEL: info
       GAMEDEPOT_AUTO_MIGRATE: "true"
+      # Store ingestion is on when a sealing key exists. Put one in deploy/.env (ignored
+      # by git) or the host shell: openssl rand -hex 32. Left empty, the Discovery page
+      # explains what it needs instead of failing.
+      GAMEDEPOT_CREDENTIAL_KEY: ${GAMEDEPOT_CREDENTIAL_KEY:-}
     volumes:
       - data:/data
       - library:/library

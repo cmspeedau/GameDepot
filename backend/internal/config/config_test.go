@@ -12,7 +12,6 @@ func baseEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("DATABASE_URL", "postgres://u:p@localhost/db")
 	t.Setenv("EXTERNAL_URL", "http://localhost:4000")
-	t.Setenv("GAMEDEPOT_STORE", "")
 	t.Setenv("GAMEDEPOT_CREDENTIAL_KEY", "")
 	t.Setenv("GAMEDEPOT_INTEGRITY_INTERVAL", "")
 	t.Setenv("GAMEDEPOT_CLEANUP_INTERVAL", "")
@@ -21,13 +20,25 @@ func baseEnv(t *testing.T) {
 	t.Setenv("GAMEDEPOT_SCAN_INTERVAL", "")
 }
 
-func TestStoreEnabledRequiresKey(t *testing.T) {
+func TestMissingKeyDoesNotRefuseBoot(t *testing.T) {
 	baseEnv(t)
-	t.Setenv("GAMEDEPOT_STORE", "true")
-	if _, err := Load(); err == nil {
-		t.Fatal("enabling the store without a credential key must refuse to boot")
-	} else if !strings.Contains(err.Error(), "GAMEDEPOT_CREDENTIAL_KEY") {
-		t.Fatalf("err = %v, want it to name the missing variable", err)
+	// Store ingestion is off without a key, but that must not stop the server: games,
+	// libraries, releases and cloud saves do not use it. This replaced an earlier rule
+	// that refused to boot when GAMEDEPOT_STORE was true and the key absent.
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() without a credential key: %v", err)
+	}
+	if cfg.HasCredentialKey() {
+		t.Fatal("HasCredentialKey() true with no key set")
+	}
+	t.Setenv("GAMEDEPOT_CREDENTIAL_KEY", strings.Repeat("ab", 32))
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HasCredentialKey() {
+		t.Fatal("HasCredentialKey() false with a valid key set")
 	}
 }
 
@@ -43,13 +54,12 @@ func TestMalformedKeyRefusedAtBoot(t *testing.T) {
 
 func TestValidKeysAccepted(t *testing.T) {
 	baseEnv(t)
-	t.Setenv("GAMEDEPOT_STORE", "true")
 	t.Setenv("GAMEDEPOT_CREDENTIAL_KEY", strings.Repeat("ab", 32))
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("hex key rejected: %v", err)
 	}
-	if !cfg.StoreEnabled || cfg.CredentialKey == "" {
+	if !cfg.HasCredentialKey() || cfg.CredentialKey == "" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 

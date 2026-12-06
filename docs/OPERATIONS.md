@@ -42,7 +42,7 @@ DELETE FROM settings WHERE key = 'setup_token';
 | `LIBRARY` | yes | `./.data/library` | Library sources |
 | `PORT` | no | `4000` | Listen port |
 | `GAMEDEPOT_CREDENTIAL_KEY` | for store features | none | 32 bytes, hex or base64 |
-| `GAMEDEPOT_STORE` | no | `false` | Enables store ingestion |
+| `GAMEDEPOT_CREDENTIAL_KEY` | no | unset | 32-byte key that seals store credentials. Its presence is what switches store ingestion on; without it the Discovery page stays unavailable. There used to be a separate `GAMEDEPOT_STORE` flag as well |
 | `GAMEDEPOT_METADATA` | no | `true` | Enables storefront metadata lookup (Steam, GOG) on the game and new-game pages; manual editing always works |
 | `METADATA_TIMEOUT` | no | `5000` | Milliseconds per provider request |
 | `CHECK_FOR_UPDATES` | no | `true` in production | Set `false` to disable |
@@ -111,16 +111,19 @@ disable them on all but one replica if you ever run more than one.
 
 ## Store accounts
 
-Ingesting from GOG (and, later, Epic) is off by default and needs two variables:
+Store ingestion is switched on by one variable — the sealing key. Without it there is
+nowhere safe to keep a provider token, so the Discovery page explains that and stays
+unavailable:
 
 ```bash
-GAMEDEPOT_STORE=true
 GAMEDEPOT_CREDENTIAL_KEY=$(openssl rand -hex 32)   # or -base64 32
 ```
 
-The server refuses to start with the store enabled and no key, and refuses a
-malformed key, because the alternative is storing someone's refresh token as
-plaintext.
+The server refuses a malformed key at boot, because the alternative is discovering the
+problem at the first credential write. It does not refuse a missing one: an instance that
+never ingests from a store should still start. There used to be a second flag,
+`GAMEDEPOT_STORE`, a name carried over from an earlier project where it meant a public
+storefront page; it only added a second way to turn the feature off, so it is gone.
 
 Sign in on `/dashboard/stores`. GOG only accepts its own `embed.gog.com`
 redirect for the public client this project authenticates as, so there is no

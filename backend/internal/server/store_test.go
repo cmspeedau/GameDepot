@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -161,6 +162,68 @@ func TestMaskConnectionNeverLeaksTokens(t *testing.T) {
 	}
 }
 
+// TestStoresPageUnconfiguredRenders covers the state left behind by removing
+// GAMEDEPOT_STORE: a missing credential key is now the only disabled case, and the page
+// used to answer it with a bare 503 string. It should say what to set, and withhold the
+// forms that could only fail.
+func TestStoresPageUnconfiguredRenders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "stores.html", gin.H{
+		"Title": "Store connections", "Unconfigured": true, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("stores.html unconfigured: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"No credential key configured",
+		"GAMEDEPOT_CREDENTIAL_KEY",
+		"openssl rand -hex 32",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("unconfigured stores page missing %q", want)
+		}
+	}
+	// The connect forms and the auto-loading library fragments would only fail, so the
+	// gated region has to stay closed.
+	for _, absent := range []string{
+		"/dashboard/stores/gog/connect",
+		"/dashboard/stores/epic/connect",
+		"/dashboard/stores/ubisoft/connect",
+		"/dashboard/stores/gog/library",
+	} {
+		if strings.Contains(out, absent) {
+			t.Errorf("unconfigured page still offers %q", absent)
+		}
+	}
+
+	// With a key present the same template must show the real surface, which also proves
+	// the conditional closes where intended rather than swallowing the page.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "stores.html", gin.H{
+		"Title": "Store connections", "Unconfigured": false, "CSRF": "token-abc",
+		"Connections": nil, "AuthorizeURL": "https://auth.gog.com/auth?x=1",
+		"EpicAuthorizeURL": "https://www.epicgames.com/id/login?redirectUrl=x",
+	}); err != nil {
+		t.Fatalf("stores.html configured: %v", err)
+	}
+	out = buf.String()
+	for _, want := range []string{
+		"/dashboard/stores/gog/connect",
+		"https://auth.gog.com/auth?x=1",
+		"Catalog discovery",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("configured stores page missing %q", want)
+		}
+	}
+	if strings.Contains(out, "No credential key configured") {
+		t.Error("a configured instance must not show the missing-key notice")
+	}
+}
+
 func TestEpicLibraryFragmentRenders(t *testing.T) {
 	s := New(testConfig(), nil)
 	var buf bytes.Buffer
@@ -209,20 +272,20 @@ func TestStoresReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A credential key is the only condition. There used to be a GAMEDEPOT_STORE flag on
+	// top of it, which meant an operator could supply a valid key and still be told the
+	// surface was off by a variable they had never heard of.
 	tests := []struct {
-		name    string
-		enabled bool
-		box     *secrets.Box
-		want    bool
+		name string
+		box  *secrets.Box
+		want bool
 	}{
-		{"off and no key", false, nil, false},
-		{"on but no key", true, nil, false},
-		{"off with a key", false, box, false},
-		{"on with a key", true, box, true},
+		{"no key", nil, false},
+		{"with a key", box, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{cfg: config.Config{StoreEnabled: tc.enabled}, secrets: tc.box}
+			s := &Server{cfg: config.Config{}, secrets: tc.box}
 			if got := s.storesReady(); got != tc.want {
 				t.Fatalf("storesReady() = %v, want %v", got, tc.want)
 			}

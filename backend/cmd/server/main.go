@@ -117,7 +117,7 @@ func main() {
 			"depot_root", mroot)
 	}
 
-	if cfg.StoreEnabled && cfg.StoreUpdateInterval > 0 {
+	if cfg.HasCredentialKey() && cfg.StoreUpdateInterval > 0 {
 		go func() {
 			ticker := time.NewTicker(cfg.StoreUpdateInterval)
 			defer ticker.Stop()
