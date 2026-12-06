@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countReleasesPage = `-- name: CountReleasesPage :one
+SELECT count(*) FROM releases r JOIN games g ON g.id = r.game_id WHERE g.name ILIKE $1
+`
+
+func (q *Queries) CountReleasesPage(ctx context.Context, name string) (int64, error) {
+	row := q.db.QueryRow(ctx, countReleasesPage, name)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createLibrary = `-- name: CreateLibrary :one
 INSERT INTO libraries (id, name, path, kind) VALUES ($1, $2, $3, $4)
 RETURNING id, name, path, kind, created_at
@@ -331,6 +342,72 @@ func (q *Queries) ListReleasesForGame(ctx context.Context, gameID pgtype.UUID) (
 			&i.Digest,
 			&i.TotalSize,
 			&i.PublishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReleasesPage = `-- name: ListReleasesPage :many
+SELECT r.id, r.digest, r.manifest, r.total_size, r.published_at,
+       g.id AS game_id, g.name AS game_name, g.slug AS game_slug,
+       v.name AS version_name, v.platform AS version_platform,
+       u.username AS published_by
+FROM releases r
+JOIN games g ON g.id = r.game_id
+JOIN game_versions v ON v.id = r.version_id
+LEFT JOIN users u ON u.id = r.published_by
+WHERE g.name ILIKE $1
+ORDER BY r.published_at DESC
+LIMIT $2 OFFSET $3
+`
+
+type ListReleasesPageParams struct {
+	Name   string
+	Limit  int32
+	Offset int32
+}
+
+type ListReleasesPageRow struct {
+	ID              pgtype.UUID
+	Digest          string
+	Manifest        []byte
+	TotalSize       int64
+	PublishedAt     pgtype.Timestamptz
+	GameID          pgtype.UUID
+	GameName        string
+	GameSlug        string
+	VersionName     string
+	VersionPlatform string
+	PublishedBy     pgtype.Text
+}
+
+func (q *Queries) ListReleasesPage(ctx context.Context, arg ListReleasesPageParams) ([]ListReleasesPageRow, error) {
+	rows, err := q.db.Query(ctx, listReleasesPage, arg.Name, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReleasesPageRow
+	for rows.Next() {
+		var i ListReleasesPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Digest,
+			&i.Manifest,
+			&i.TotalSize,
+			&i.PublishedAt,
+			&i.GameID,
+			&i.GameName,
+			&i.GameSlug,
+			&i.VersionName,
+			&i.VersionPlatform,
+			&i.PublishedBy,
 		); err != nil {
 			return nil, err
 		}

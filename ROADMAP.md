@@ -205,6 +205,13 @@ then relaunch after a client restart.
       (default 1h). Jobs never touch object storage; failures are logged per digest and
       summarized. Unit-tested with a fake store, verified live: integrity reported the
       published release and cleanup deleted injected expired rows.
+- [x] Releases list with a per-release integrity check. `GET /dashboard/releases` lists
+      what the depot actually holds — game (linked), version and platform, digest, size,
+      file and object counts, published time and author — with search and pagination
+      like the other admin lists. The verify route had redirected here since it was
+      written, so a successful check landed on a 404, and until now a release's digest,
+      size or publish time could only be read from the database. Manifests decode for
+      counts only; one that will not parse is still listed rather than hidden.
 - [x] Upgrade procedure and version reporting. `GET /api/v1/version` reports the build
       (`internal/version`, settable at link time); the boot log carries the same value.
       Upgrade runbook in `docs/OPERATIONS.md` now includes the post-swap version and

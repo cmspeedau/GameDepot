@@ -55,3 +55,19 @@ DELETE FROM releases WHERE id = $1;
 
 -- name: ListAllReleases :many
 SELECT id, digest, manifest FROM releases ORDER BY published_at ASC;
+
+-- name: CountReleasesPage :one
+SELECT count(*) FROM releases r JOIN games g ON g.id = r.game_id WHERE g.name ILIKE $1;
+
+-- name: ListReleasesPage :many
+SELECT r.id, r.digest, r.manifest, r.total_size, r.published_at,
+       g.id AS game_id, g.name AS game_name, g.slug AS game_slug,
+       v.name AS version_name, v.platform AS version_platform,
+       u.username AS published_by
+FROM releases r
+JOIN games g ON g.id = r.game_id
+JOIN game_versions v ON v.id = r.version_id
+LEFT JOIN users u ON u.id = r.published_by
+WHERE g.name ILIKE $1
+ORDER BY r.published_at DESC
+LIMIT $2 OFFSET $3;

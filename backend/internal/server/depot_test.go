@@ -182,3 +182,78 @@ func TestDepotObjectRangeResponse(t *testing.T) {
 		}
 	}
 }
+
+// TestReleasesPageRenders covers the page the verify route has redirected to since it was
+// written and that did not exist — an integrity check appeared to work, then landed on a
+// 404 — and the byte formatter the list depends on.
+func TestReleasesPageRenders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	gameID := uuid.New()
+	digest := strings.Repeat("ab", 32)
+	rows := []releaseView{
+		{
+			ID: uuid.NewString(), GameID: gameID.String(), Digest: digest,
+			GameName: "Timberborn", GameSlug: "timberborn", VersionName: "1.2.0",
+			VersionPlatform: "linux", Size: 10_486_063, Files: 3, Objects: 5,
+			PublishedAt: "2026-12-07T06:41:00Z", PublishedBy: "admin",
+		},
+		{
+			ID: uuid.NewString(), GameID: uuid.NewString(), Digest: strings.Repeat("cd", 32),
+			GameName: "Small Thing", VersionName: "1.0", VersionPlatform: "windows",
+			Size: 940, Files: 1, Objects: 1, PublishedAt: "2026-12-06T23:10:00Z",
+		},
+	}
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "releases.html", gin.H{
+		"Title": "Releases", "Releases": rows, "Page": 1, "Pages": 3, "Total": 42,
+		"Search": "tim", "Prev": 0, "Next": 2, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("releases.html: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		// The row links the game, not the release id — the first draft got this wrong.
+		`href="/dashboard/games/` + gameID.String() + `"`,
+		"Timberborn",
+		"1.2.0",
+		"linux",
+		"10 MB",
+		"940 B",
+		`action="/dashboard/releases/` + digest + `/verify"`,
+		`name="_csrf" value="token-abc"`,
+		"42 releases",
+		"page 1 of 3",
+		"Publish release",
+		"—", // a release with no publisher falls back to a dash, not an empty cell
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("releases page missing %q", want)
+		}
+	}
+	// The digest is truncated for reading but the full value stays reachable.
+	if strings.Count(out, digest) < 2 {
+		t.Error("the full digest must remain in the markup, not only the truncated form")
+	}
+	// Page 1 must not offer a backwards link to page 0.
+	if strings.Contains(out, "page=0") {
+		t.Error("page 1 must not link backwards")
+	}
+	if !strings.Contains(out, "q=tim") {
+		t.Error("pagination must keep the active search")
+	}
+
+	// Empty, with and without a search, says different things.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "releases.html", gin.H{
+		"Title": "Releases", "Releases": []releaseView{}, "Page": 1, "Pages": 0,
+		"Total": 0, "Prev": 0, "Next": 0, "CSRF": "t",
+	}); err != nil {
+		t.Fatalf("empty releases: %v", err)
+	}
+	if !strings.Contains(buf.String(), "Nothing published yet") {
+		t.Error("an empty depot must say so and point at Publish")
+	}
+}

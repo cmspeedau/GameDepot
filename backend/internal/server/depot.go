@@ -392,6 +392,102 @@ func (s *Server) handleVerifyRelease(c *gin.Context) {
 	c.Redirect(http.StatusFound, "/dashboard/releases?flash=verified")
 }
 
+// releaseView is one published release for the admin list. The manifest is decoded only
+// for its counts: the full file table belongs to a single release, and repeating it across
+// a list of hundreds would be the slowest query in the dashboard.
+type releaseView struct {
+	ID              string
+	GameID          string
+	Digest          string
+	GameName        string
+	GameSlug        string
+	VersionName     string
+	VersionPlatform string
+	Size            int64
+	Files           int
+	Objects         int
+	PublishedAt     string
+	PublishedBy     string
+}
+
+// handleReleasesPage lists what has actually been published. The verify route has
+// redirected here since it was written, and the page did not exist, so an integrity check
+// appeared to work and then landed on a 404 — and until now the only way to see a
+// release's digest, size or publish time was to query the database.
+func (s *Server) handleReleasesPage(c *gin.Context) {
+	page := 1
+	if n, err := strconv.Atoi(c.Query("page")); err == nil && n > 1 {
+		page = n
+	}
+	limit := int32(adminListPageSize)
+	offset := int32((page - 1) * adminListPageSize)
+	pattern := adminSearchPattern(c.Query("q"))
+
+	rows, err := s.db.ListReleasesPage(c.Request.Context(), db.ListReleasesPageParams{
+		Name: pattern, Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		c.String(http.StatusInternalServerError, "list releases failed")
+		return
+	}
+	total, err := s.db.CountReleasesPage(c.Request.Context(), pattern)
+	if err != nil {
+		c.String(http.StatusInternalServerError, "count releases failed")
+		return
+	}
+	pages := int(int64((total + int64(limit) - 1) / int64(limit)))
+	if page > pages && pages > 0 {
+		page = pages
+	}
+	prev, next := 0, 0
+	if page > 1 {
+		prev = page - 1
+	}
+	if page < pages {
+		next = page + 1
+	}
+
+	views := make([]releaseView, 0, len(rows))
+	for _, r := range rows {
+		v := releaseView{
+			ID:              uuidOf(r.ID),
+			GameID:          uuidOf(r.GameID),
+			Digest:          r.Digest,
+			GameName:        r.GameName,
+			GameSlug:        r.GameSlug,
+			VersionName:     r.VersionName,
+			VersionPlatform: r.VersionPlatform,
+			Size:            r.TotalSize,
+			PublishedAt:     timeOf(r.PublishedAt),
+			PublishedBy:     r.PublishedBy.String,
+		}
+		// A manifest that will not parse is still listed: its digest and size are true,
+		// and hiding the row would hide the fact that it is unreadable.
+		var m depot.Manifest
+		if err := json.Unmarshal(r.Manifest, &m); err == nil {
+			v.Files = len(m.Files)
+			v.Objects = len(m.Objects)
+		}
+		views = append(views, v)
+	}
+
+	data := gin.H{
+		"Title":    "Releases",
+		"Releases": views,
+		"Page":     page,
+		"Pages":    pages,
+		"Total":    total,
+		"Search":   strings.TrimSpace(c.Query("q")),
+		"Prev":     prev,
+		"Next":     next,
+	}
+	if c.GetHeader("HX-Request") == "true" {
+		s.render(c, "releases_table", data)
+		return
+	}
+	s.render(c, "releases.html", data)
+}
+
 // ---------- client API: releases & depot ----------
 
 func (s *Server) handleRelease(c *gin.Context) {

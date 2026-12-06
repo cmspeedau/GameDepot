@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/base64"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -80,7 +81,19 @@ func New(cfg config.Config, pool *pgxpool.Pool) *Server {
 			}
 			return uuid.UUID(u.Bytes).String()
 		},
-		"pct":  func(f float64) int { return int(f * 100) },
+		"pct": func(f float64) int { return int(f * 100) },
+		"bytes": func(n int64) string {
+			switch {
+			case n >= 1<<30:
+				return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+			case n >= 1<<20:
+				return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
+			case n >= 1<<10:
+				return fmt.Sprintf("%.0f kB", float64(n)/(1<<10))
+			default:
+				return fmt.Sprintf("%d B", n)
+			}
+		},
 		"join": func(ss []string, sep string) string { return strings.Join(ss, sep) },
 		"add":  func(a, b int) int { return a + b },
 		"sub":  func(a, b int) int { return a - b },
@@ -179,6 +192,7 @@ func (s *Server) Handler() http.Handler {
 	dash.POST("/releases", s.handlePublishSubmit)
 	dash.GET("/tasks/:id", s.handleTaskPage)
 	dash.POST("/tasks/:id/cancel", s.handleTaskCancel)
+	dash.GET("/releases", s.handleReleasesPage)
 	dash.POST("/releases/:digest/verify", s.handleVerifyRelease)
 	dash.POST("/objects", s.handleObjectUpload)
 
