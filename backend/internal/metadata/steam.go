@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -182,12 +181,9 @@ func (s *Steam) get(ctx context.Context, rawURL string, limit int64) ([]byte, er
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("metadata: steam answered %s", resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	body, err := readLimited(resp.Body, limit)
 	if err != nil {
-		return nil, fmt.Errorf("metadata: steam read: %w", err)
-	}
-	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("metadata: steam response exceeds %d bytes", limit)
+		return nil, fmt.Errorf("metadata: steam: %w", err)
 	}
 	return body, nil
 }

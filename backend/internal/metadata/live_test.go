@@ -90,3 +90,108 @@ func TestLiveSteamSearchAndFetch(t *testing.T) {
 		t.Errorf("fetch of a missing app = %v, want ErrNotFound", err)
 	}
 }
+
+// TestLiveGOGSearchAndFetch checks the storefront catalog behind the GOG metadata provider,
+// gated behind GAMEDEPOT_LIVE_METADATA=1 like the Steam probe.
+//
+// It exists because the whole provider rests on one measured fact about GOG: the rich fields
+// (developers, publishers, genres, dotted release dates, covers) are published only inside
+// catalog search results, and there is no public by-id detail endpoint. The by-id endpoint
+// answers a subset, an unknown code answers an empty object rather than a 404, and a slug
+// derived query is not reliable enough to build on. If GOG changes any of that, this is
+// where it shows up.
+//
+// The product is The Witcher 2 Enhanced Edition (1207658930), the same title the GOG store
+// probes in internal/store/gog use.
+func TestLiveGOGSearchAndFetch(t *testing.T) {
+	if os.Getenv("GAMEDEPOT_LIVE_METADATA") != "1" {
+		t.Skip("set GAMEDEPOT_LIVE_METADATA=1 to check against the production GOG storefront")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	const productID = "1207658930"
+	provider := metadata.NewGOG(15 * time.Second)
+	if provider.Name() != "gog" {
+		t.Fatalf("Name() = %q", provider.Name())
+	}
+
+	hits, err := provider.Search(ctx, "witcher 2")
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(hits) == 0 {
+		t.Fatal("the storefront catalog answered no games")
+	}
+	var target *metadata.Game
+	rank := -1
+	for i, h := range hits {
+		if h.ID == productID {
+			candidate := h
+			target = candidate.Detail
+			rank = i
+			break
+		}
+	}
+	// GOG's own ordering puts this title last of twenty, behind witch-themed puzzle games.
+	// Ranking by title match is what brings it into the list a human actually reads.
+	if target == nil {
+		t.Fatalf("search did not return %s among %d hits: %+v", productID, len(hits), hits)
+	}
+	if rank > 2 {
+		t.Errorf("the exact product landed at rank %d; title ranking is not promoting it", rank)
+	}
+	if !strings.Contains(target.Title, "The Witcher 2") {
+		t.Errorf("Title = %q", target.Title)
+	}
+	if len(target.Developers) == 0 {
+		t.Error("no developers, which is the field this provider exists for")
+	}
+	if len(target.Genres) == 0 {
+		t.Error("no genres")
+	}
+	if target.ReleasedAt == nil || target.ReleasedAt.Year() != 2011 && target.ReleasedAt.Year() != 2012 {
+		t.Errorf("ReleasedAt = %v, want the 2011/2012 store date parsed from 2012.04.17", target.ReleasedAt)
+	}
+	if !strings.HasPrefix(target.CoverURL, "https://") {
+		t.Errorf("CoverURL = %q, want https for the object importer", target.CoverURL)
+	}
+	if !strings.HasPrefix(target.StoreURL, "https://www.gog.com/") {
+		t.Errorf("StoreURL = %q", target.StoreURL)
+	}
+	t.Logf("gog: %s (%s) dev=%v pub=%v genres=%v released=%v cover=%s",
+		target.Title, productID, target.Developers, target.Publishers, target.Genres, target.ReleasedAt, target.CoverURL)
+
+	// The apply that follows a search must find the same record, not a thinner one.
+	fetched, err := provider.Fetch(ctx, productID)
+	if err != nil {
+		t.Fatalf("fetch after search: %v", err)
+	}
+	if len(fetched.Genres) != len(target.Genres) || len(fetched.Developers) == 0 {
+		t.Errorf("fetch lost the searched detail: %+v", fetched)
+	}
+
+	// A cold provider has only the product endpoint to go on, and must still return a
+	// usable row rather than an error.
+	cold := metadata.NewGOG(15 * time.Second)
+	basics, err := cold.Fetch(ctx, productID)
+	if err != nil {
+		t.Fatalf("cold fetch: %v", err)
+	}
+	if !strings.Contains(basics.Title, "The Witcher 2") {
+		t.Errorf("cold title = %q", basics.Title)
+	}
+	if !strings.HasPrefix(basics.CoverURL, "https://") {
+		t.Errorf("cold cover = %q, want protocol-relative upgraded to https", basics.CoverURL)
+	}
+	t.Logf("gog cold: title=%q cover=%q store=%q", basics.Title, basics.CoverURL, basics.StoreURL)
+
+	// An unknown product code has to read as absent, whatever shape GOG uses to say so.
+	if _, err := cold.Fetch(ctx, "999999999"); !errors.Is(err, metadata.ErrNotFound) {
+		t.Errorf("unknown product = %v, want ErrNotFound", err)
+	}
+	// And an id that is not decimal must never reach a URL.
+	if _, err := cold.Fetch(ctx, "../etc/passwd"); err == nil {
+		t.Error("a non-numeric id was accepted")
+	}
+}

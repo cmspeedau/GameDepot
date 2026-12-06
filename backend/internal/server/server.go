@@ -37,6 +37,9 @@ type Server struct {
 	secrets   *secrets.Box
 	ingestSvc *ingest.Service
 	metadata  metadata.Provider
+	// providers lists every enabled source in dashboard order, the default first, so the
+	// lookup panel can offer a choice without a request ever naming something unconfigured.
+	providers []metadata.Provider
 	templates *template.Template
 	static    fs.FS
 }
@@ -58,8 +61,16 @@ func New(cfg config.Config, pool *pgxpool.Pool) *Server {
 	}
 	s.ingestSvc = ingest.NewService(s.db, s.stagingRoot(), s.depotRoot())
 	// Metadata is optional: with it off the game page still edits every field by hand.
+	// Steam is first because it is the better lookup, not because GOG is an afterthought:
+	// its storefront search is title-matched and its app record carries the blurb, the
+	// developers and the genres, while GOG sorts by popularity and publishes those fields
+	// only inside the catalog row. GOG still earns its place for the GOG-only titles Steam
+	// has never heard of.
 	if cfg.MetadataEnabled {
-		s.metadata = metadata.NewSteam(cfg.MetadataTimeout)
+		steam := metadata.NewSteam(cfg.MetadataTimeout)
+		gog := metadata.NewGOG(cfg.MetadataTimeout)
+		s.metadata = steam
+		s.providers = []metadata.Provider{steam, gog}
 	}
 
 	tmpl, err := template.New("").Funcs(template.FuncMap{

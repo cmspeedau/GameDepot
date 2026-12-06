@@ -20,11 +20,21 @@
         </span>
       </div>
       {{if .MetadataProvider}}
-      <p class="text-sm text-zinc-400 mb-3">Look the title up on {{.MetadataProvider}} and apply a match as a starting point. Every field below stays editable by hand afterwards.</p>
-      <input type="search" name="q" placeholder="Search {{.MetadataProvider}} by title"
-             hx-get="/dashboard/games/{{uuid .Game.ID}}/metadata/search" hx-target="#game-metadata-results" hx-swap="innerHTML"
-             hx-trigger="keyup changed delay:400ms, search"
-             class="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2" />
+      <p class="text-sm text-zinc-400 mb-3">Look the title up on {{if .MetadataChoices}}one of these sources{{else}}<span class="font-medium">{{.MetadataProvider}}</span>{{end}} and apply a match as a starting point. Every field below stays editable by hand afterwards.</p>
+      <div class="metadata-lookup">
+        {{if .MetadataChoices}}
+        <label class="block mb-2">
+          <span class="text-xs text-zinc-400">Source</span>
+          <select name="p" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm">
+            {{range .Providers}}<option value="{{.}}">{{.}}</option>{{end}}
+          </select>
+        </label>
+        {{end}}
+        <input type="search" name="q" placeholder="Search by title"
+               hx-get="/dashboard/games/{{uuid .Game.ID}}/metadata/search" hx-target="#game-metadata-results" hx-swap="innerHTML"
+               hx-trigger="keyup changed delay:400ms, search" hx-include="closest .metadata-lookup"
+               class="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2" />
+      </div>
       <div id="game-metadata-results" class="mt-3"></div>
       {{else}}
       <p class="text-sm text-zinc-400">No metadata provider is configured (GAMEDEPOT_METADATA). Fill the form in by hand &mdash; that path is always available.</p>

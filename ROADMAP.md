@@ -297,8 +297,28 @@ backup.
       fails against the old constraint. Verified live again through the create path:
       creating from Steam's app 1062090 lands the title, summary, release date, cover as
       a content-addressed object, both Mechanistry roles and three genre tags, and a
-      second attempt on a taken slug is refused back on the form. Remaining: providers
-      beyond Steam.
+      second attempt on a taken slug is refused back on the form.
+      GOG is the second provider, and it needs no key and no login either: it reads the
+      GOG is the second provider, needing no key and no login either: it reads the same
+      public storefront APIs the store adapter already talks to —
+      `catalog.gog.com/v1/catalog` for search and `api.gog.com/products/{id}` by id. Two
+      measured behaviours shaped it. The catalog publishes developers, publishers, genres
+      and a dotted `2012.04.17` release date only inside search results: there is no
+      public by-id detail endpoint, and deriving a catalog query from the product slug
+      proved unreliable, so a searched row is kept briefly and a cold fetch returns just
+      title, cover and store URL rather than failing. And GOG orders by popularity, so
+      "witcher 2" answers twenty games with The Witcher 2 last; the provider takes the
+      page and ranks it by title match, which puts that row first. GOG publishes no
+      blurb, so summary and description keep whatever the row already had. Both pages
+      offer a source picker, and a candidate carries the source it came from so applying
+      cannot silently re-read from another one. Verified live against production GOG
+      behind `GAMEDEPOT_LIVE_METADATA=1`, and end to end through the dashboard: creating
+      from product 1207658930 produced the full title, `2012-04-17`, an imported
+      1600x740 PNG cover, CD PROJEKT RED as developer and publisher, and three genre
+      tags. Remaining: Epic. Its metadata sits behind the catalog service's bearer
+      token, so the adapter's existing authorized GET is the right door, but the payload
+      shape cannot be confirmed without an operator account, and writing a parser against
+      a guess is worse than leaving it. This needs one live Epic login.
 - [ ] Cache node for LAN and offline use. Deferred past version 1 by decision: v1 ships
       before any cache work starts (see the future-ideas section).
 

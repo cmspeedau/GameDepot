@@ -258,6 +258,8 @@ func (s *Server) handleGameNew(c *gin.Context) {
 		"Companies":        companies,
 		"Tags":             tags,
 		"MetadataProvider": provider,
+		"Providers":        s.providerNames(),
+		"MetadataChoices":  len(s.providers) > 1,
 	})
 }
 
@@ -357,6 +359,8 @@ func (s *Server) handleGamePage(c *gin.Context) {
 		"PublisherIDs":     publisherIDs,
 		"TagIDs":           tagIDs,
 		"MetadataProvider": provider,
+		"Providers":        s.providerNames(),
+		"MetadataChoices":  len(s.providers) > 1,
 		"Recipe":           recipe,
 		"RecipeProfile":    recipeProfile,
 	})
@@ -499,23 +503,47 @@ func (s *Server) handleMetadataSearch(c *gin.Context) {
 	s.renderMetadataSearch(c, "")
 }
 
+// metadataProvider resolves the source a request asked for. An empty name takes the default,
+// which keeps every link and form built before a second provider existed working, and so does
+// an unfamiliar name: a stale page should still answer rather than fail.
+func (s *Server) metadataProvider(name string) metadata.Provider {
+	if name != "" {
+		for _, p := range s.providers {
+			if p.Name() == name {
+				return p
+			}
+		}
+	}
+	return s.metadata
+}
+
+// providerNames lists the enabled sources for the dashboard's picker.
+func (s *Server) providerNames() []string {
+	names := make([]string, 0, len(s.providers))
+	for _, p := range s.providers {
+		names = append(names, p.Name())
+	}
+	return names
+}
+
 // renderMetadataSearch answers a lookup box with a fragment of candidates. It is a GET so
 // a failed attempt costs nothing to retry, and it never writes — applying or creating is
 // the separate, explicit action.
 func (s *Server) renderMetadataSearch(c *gin.Context, gameID string) {
 	query := strings.TrimSpace(c.Query("q"))
+	provider := s.metadataProvider(c.Query("p"))
 	data := gin.H{"GameID": gameID, "Query": query, "Create": gameID == ""}
-	if s.metadata == nil {
+	if provider == nil {
 		data["Error"] = "No metadata provider is configured. Edit the fields by hand."
 		s.render(c, "game_metadata_results.html", data)
 		return
 	}
-	data["Provider"] = s.metadata.Name()
+	data["Provider"] = provider.Name()
 	if query == "" {
 		s.render(c, "game_metadata_results.html", data)
 		return
 	}
-	hits, err := s.metadata.Search(c.Request.Context(), query)
+	hits, err := provider.Search(c.Request.Context(), query)
 	if err != nil {
 		data["Error"] = "Lookup failed: " + err.Error()
 	} else {
@@ -540,12 +568,13 @@ func (s *Server) handleGameMetadataApply(c *gin.Context) {
 		c.String(404, "not found")
 		return
 	}
-	if s.metadata == nil {
+	provider := s.metadataProvider(c.PostForm("provider"))
+	if provider == nil {
 		c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape("no metadata provider is configured"))
 		return
 	}
 	externalID := strings.TrimSpace(c.PostForm("id"))
-	result, err := s.metadata.Fetch(c.Request.Context(), externalID)
+	result, err := provider.Fetch(c.Request.Context(), externalID)
 	if err != nil {
 		c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape("lookup failed: "+err.Error()))
 		return
@@ -578,8 +607,8 @@ func (s *Server) handleGameMetadataApply(c *gin.Context) {
 		return
 	}
 	s.metadataRelations(c.Request.Context(), id, result)
-	s.setMetadataRef(c.Request.Context(), gameID, externalID)
-	flash := "metadata applied from " + s.metadata.Name() + ": " + params.Name + coverNote
+	s.setMetadataRef(c.Request.Context(), gameID, provider.Name(), externalID)
+	flash := "metadata applied from " + provider.Name() + ": " + params.Name + coverNote
 	c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape(flash))
 }
 
@@ -588,12 +617,13 @@ func (s *Server) handleGameMetadataApply(c *gin.Context) {
 // operator still picked the match, which is what keeps a provider non-authoritative: a
 // wrong title is refused before it can become a row.
 func (s *Server) handleGameCreateFromMetadata(c *gin.Context) {
-	if s.metadata == nil {
+	provider := s.metadataProvider(c.PostForm("provider"))
+	if provider == nil {
 		c.Redirect(http.StatusFound, "/dashboard/games/new?flash="+urlEscape("no metadata provider is configured"))
 		return
 	}
 	externalID := strings.TrimSpace(c.PostForm("id"))
-	result, err := s.metadata.Fetch(c.Request.Context(), externalID)
+	result, err := provider.Fetch(c.Request.Context(), externalID)
 	if err != nil {
 		c.Redirect(http.StatusFound, "/dashboard/games/new?flash="+urlEscape("lookup failed: "+err.Error()))
 		return
@@ -625,9 +655,9 @@ func (s *Server) handleGameCreateFromMetadata(c *gin.Context) {
 		return
 	}
 	s.metadataRelations(c.Request.Context(), id, result)
-	s.setMetadataRef(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true}, externalID)
+	s.setMetadataRef(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true}, provider.Name(), externalID)
 	c.Redirect(http.StatusFound, "/dashboard/games/"+id.String()+"?flash="+urlEscape(
-		"created from "+s.metadata.Name()+": "+name+coverNote))
+		"created from "+provider.Name()+": "+name+coverNote))
 }
 
 // metadataCover imports a provider's artwork into the object store so catalog art stays
@@ -652,10 +682,10 @@ func (s *Server) metadataRelations(ctx context.Context, gameID uuid.UUID, result
 	s.replaceTagsByName(ctx, gameID, result.Genres)
 }
 
-func (s *Server) setMetadataRef(ctx context.Context, gameID pgtype.UUID, externalID string) {
+func (s *Server) setMetadataRef(ctx context.Context, gameID pgtype.UUID, provider, externalID string) {
 	_ = s.db.SetGameMetadataRef(ctx, db.SetGameMetadataRefParams{
 		ID:               gameID,
-		MetadataProvider: s.metadata.Name(),
+		MetadataProvider: provider,
 		MetadataID:       externalID,
 	})
 }

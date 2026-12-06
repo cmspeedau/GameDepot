@@ -14,6 +14,8 @@ package metadata
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"time"
 )
 
@@ -40,6 +42,24 @@ type Game struct {
 type Candidate struct {
 	ID    string
 	Title string
+	// Detail carries the full record when the provider already has it at search time.
+	// Steam leaves it nil, because its search answers only an id and a name. GOG fills it,
+	// because the catalog search row is the one place GOG publishes developers, publishers
+	// and genres without a login.
+	Detail *Game
+}
+
+// readLimited drains a body up to limit bytes and reports an overshoot rather than trusting
+// a declared length, so a surprising response cannot fill memory.
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("metadata: read: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("metadata: response exceeds %d bytes", limit)
+	}
+	return body, nil
 }
 
 // Provider is a metadata source. Search answers a name; Fetch resolves a candidate

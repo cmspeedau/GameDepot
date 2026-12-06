@@ -145,7 +145,8 @@ func TestGamePageMetadataPanelRenders(t *testing.T) {
 	for _, want := range []string{
 		`hx-get="/dashboard/games/` + gameID + `/metadata/search"`,
 		`hx-target="#game-metadata-results"`,
-		"Look the title up on steam",
+		`hx-include="closest .metadata-lookup"`,
+		`<span class="font-medium">steam</span>`,
 		"From",
 		"1073980",
 		`name="released_at"`,
@@ -159,6 +160,10 @@ func TestGamePageMetadataPanelRenders(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("game.html missing %q", want)
 		}
+	}
+	// One configured source is not a choice worth a control.
+	if strings.Contains(out, `<select name="p"`) {
+		t.Error("a single provider must not render a source picker")
 	}
 	// The already-linked company and tag must come back selected, or saving the page
 	// would silently drop them.
@@ -259,7 +264,7 @@ func TestGameFormPageMetadataPanelRenders(t *testing.T) {
 	for _, want := range []string{
 		`hx-get="/dashboard/metadata/search"`,
 		`hx-target="#game-metadata-results"`,
-		"Add from steam",
+		"Add from a storefront",
 		"Or enter the details by hand",
 		`action="/dashboard/games"`,
 	} {
@@ -281,5 +286,60 @@ func TestGameFormPageMetadataPanelRenders(t *testing.T) {
 	// The hand-entry form is the fallback, so it has to stay the whole page.
 	if !strings.Contains(out, `action="/dashboard/games"`) || !strings.Contains(out, `name="name"`) {
 		t.Error("manual creation must still work with no provider configured")
+	}
+}
+
+// TestMultipleProvidersAreSelectable covers the choice itself: with two sources enabled the
+// page offers both, and a candidate row has to carry the source it came from or the apply
+// would silently re-read the match from a different one.
+func TestMultipleProvidersAreSelectable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+	s.providers = []metadata.Provider{metadata.NewSteam(time.Second), metadata.NewGOG(time.Second)}
+	s.metadata = s.providers[0]
+
+	if got := s.providerNames(); len(got) != 2 || got[0] != "steam" || got[1] != "gog" {
+		t.Fatalf("provider names = %v, want steam then gog", got)
+	}
+	// An unknown source falls back to the default rather than failing a stale page.
+	if p := s.metadataProvider("discord"); p == nil || p.Name() != "steam" {
+		t.Errorf("unknown provider resolved to %v, want the default", p)
+	}
+	if p := s.metadataProvider("gog"); p == nil || p.Name() != "gog" {
+		t.Errorf("gog resolved to %v", p)
+	}
+
+	data := gamePageData("steam")
+	data["Providers"] = s.providerNames()
+	data["MetadataChoices"] = true
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "game.html", data); err != nil {
+		t.Fatalf("game.html with two providers: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`<select name="p"`,
+		`<option value="steam">`,
+		`<option value="gog">`,
+		"one of these sources",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("two-provider game page missing %q", want)
+		}
+	}
+
+	// A candidate row records which source produced it.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "game_metadata_results.html", gin.H{
+		"GameID":   "8d75ac0f-5950-4eb2-af9a-926e9e17baa1",
+		"Query":    "witcher",
+		"Provider": "gog",
+		"Hits":     []metadata.Candidate{{ID: "1207658930", Title: "The Witcher 2"}},
+		"CSRF":     "token-abc",
+	}); err != nil {
+		t.Fatalf("candidate fragment: %v", err)
+	}
+	if !strings.Contains(buf.String(), `name="provider" value="gog"`) {
+		t.Error("a candidate must carry its source into the apply, or apply re-reads from the default")
 	}
 }
