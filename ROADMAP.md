@@ -164,12 +164,25 @@ integrity check passes on a fresh publish.
       (refusing traversal), applies args and env, and wraps `umu` titles through a
       discovered umu-launcher and Proton build. `launch_installed` records compatibility
       and playtime when the process exits. `store_client` recipes are refused with an
-      honest message until v2. Remaining: a live run of an installed game.
+      honest message until v2. The live run has now happened, at the library level:
+      `tests/live_launch.rs` installs a published release over HTTP against the Docker
+      image, asserts the manifest's exec bit survived install (755 — without it the spawn
+      is a permission error), builds the spec from the recipe the server holds, spawns
+      it, waits for a real exit status, and reads back a proof file the game wrote
+      showing the working directory and the recipe's environment reached it. It then
+      reports compatibility and playtime the way the command does, and both landed. What
+      is still not covered: `commands::launch_installed` itself, which needs a running
+      Tauri app and a keyring, and a real game rather than a fixture script.
 - [~] Playtime reporting. `playtime.rs` accumulates per-session seconds with an
-      injectable clock and reports deltas through `ApiClient::post_playtime`, clamped
-      to the server's accepted range; `report_session` tested with a mock client. The
+      injectable clock and reports deltas through `ApiClient::post_playtime`, clamped to
+      the server's accepted range; `report_session` tested with a mock client. The
       `playtime_start`/`playtime_stop` commands and AppState bookkeeping are wired
-      (compile-checked); live timing in a game session is not yet exercised.
+      (compile-checked); live timing in a game session is not yet exercised. The
+      reporting call itself is proven now: `tests/live_launch.rs` posted the elapsed
+      seconds of a real process to `POST /api/v1/games/{id}/playtime` against the Docker
+      image and the row landed against the right user and game. What remains is the GUI
+      path — `playtime_start`/`playtime_stop` driven by an actual window and a restarted
+      client.
 - [x] Settings: server URL, download directory, concurrency, theme.
 
 Exit criteria: pair, download, install and launch a real game, with playtime recorded,
@@ -214,9 +227,15 @@ backup.
       restore, pin, delete guards, retention window, and the save-path manifest read).
       Desktop is wired end to end and verified live against the Go server: save-root
       template resolution, per-slot sync cursor, and the four-way sync (push, pull,
-      noop, conflict with take-server and keep-mine resolutions), plus the Vue saves
-      UI. The two-device save round-trip passed. Remaining for this item: a
-      Windows/macOS path-template run and the store side below.
+      noop, conflict with take-server and keep-mine resolutions), plus the Vue saves UI.
+      The two-device save round-trip passed. A gap the full test run exposed, and the
+      bigger one now: **nothing in the product can create a save path.** The `save_paths`
+      table, its queries (`CreateSavePath`, `ListSavePaths`, `DeleteSavePath`) and the
+      whole client-side resolution chain exist and work — but no route or template ever
+      calls the insert, so an operator must write SQL to make a game's saves collectable,
+      and `save_sync::resolve_roots` reports "no file save paths configured" for every
+      title otherwise. That is the next codeable piece of this item, ahead of the
+      hardware work. Then: a Windows/macOS path-template run and the store side below.
       Out of scope by decision (ADR-0011): any integration with a provider's own save
       cloud. GameDepot neither reads nor writes Ubisoft Connect saves, and a title with
       both writers active can lose progress that neither side can explain, so the two
