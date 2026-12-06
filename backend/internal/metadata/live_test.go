@@ -3,6 +3,8 @@ package metadata_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -156,6 +158,30 @@ func TestLiveGOGSearchAndFetch(t *testing.T) {
 	if !strings.HasPrefix(target.CoverURL, "https://") {
 		t.Errorf("CoverURL = %q, want https for the object importer", target.CoverURL)
 	}
+	// The reason the wide key-art JPEG is preferred over the storefront hero: both are the
+	// same artwork, but the hero is a 2 MB PNG for a slot the client renders about 460x215.
+	// A cover that big, times a whole library, is wasted disk on a homelab box.
+	coverReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target.CoverURL, nil)
+	if err != nil {
+		t.Fatalf("cover request: %v", err)
+	}
+	coverReq.Header.Set("User-Agent", "GameDepot/1.0")
+	coverResp, err := http.DefaultClient.Do(coverReq)
+	if err != nil {
+		t.Fatalf("cover fetch: %v", err)
+	}
+	defer coverResp.Body.Close()
+	coverBody, err := io.ReadAll(io.LimitReader(coverResp.Body, 16<<20))
+	if err != nil {
+		t.Fatalf("cover read: %v", err)
+	}
+	if coverResp.StatusCode != http.StatusOK {
+		t.Fatalf("cover status = %s", coverResp.Status)
+	}
+	if len(coverBody) > 1<<20 {
+		t.Errorf("cover is %d bytes, want under 1 MB", len(coverBody))
+	}
+	t.Logf("gog cover: %s, %d bytes", coverResp.Header.Get("Content-Type"), len(coverBody))
 	if !strings.HasPrefix(target.StoreURL, "https://www.gog.com/") {
 		t.Errorf("StoreURL = %q", target.StoreURL)
 	}

@@ -77,7 +77,11 @@ type gogProduct struct {
 	ReleaseDate   string `json:"releaseDate"`
 	CoverVertical string `json:"coverVertical"`
 	CoverSquare   string `json:"coverHorizontal"`
-	StoreLink     string `json:"storeLink"`
+
+	// GalaxyBackgroundImage is the wide key-art JPEG. The field name is GOG's own, from
+	// the Galaxy client's asset set.
+	GalaxyBackgroundImage string `json:"galaxyBackgroundImage"`
+	StoreLink             string `json:"storeLink"`
 }
 
 // Search asks the storefront catalog for a term.
@@ -178,8 +182,17 @@ func gogTitleKey(in string) string {
 
 // normalizeGOG turns a catalog row into the shared shape. The catalog publishes no blurb,
 // so Summary and Description stay empty and whatever the row already has survives an apply.
+//
+// The cover prefers the wide key-art JPEG over the storefront hero PNG: both are the same
+// artwork at the same 1600x740-ish shape, but the hero is a 2 MB PNG for a slot the client
+// renders about 460x215, and the only thing the hero adds is the title wordmark, which the
+// library draws itself. The hero and then the portrait box art follow as fallbacks, since
+// not every product carries a background image.
 func normalizeGOG(p gogProduct) Game {
-	cover := p.CoverSquare
+	cover := p.GalaxyBackgroundImage
+	if cover == "" {
+		cover = p.CoverSquare
+	}
 	if cover == "" {
 		cover = p.CoverVertical
 	}
@@ -256,7 +269,10 @@ func (g *GOG) Fetch(ctx context.Context, id string) (Game, error) {
 		ReleasedAt: gogReleaseDate(payload.ReleaseDate),
 		StoreURL:   "https://www.gog.com/game/" + url.PathEscape(payload.Slug),
 	}
-	for _, key := range []string{"coverHorizontal", "boxArt", "logo", "background"} {
+	// The by-id record names its art differently and carries no hero cover. "background" is
+	// the wide key-art JPEG; "logo" and the icon set are a 100x60 wordmark and 128x128
+	// squares, which would be stretched badly into a banner slot, so they are not offered.
+	for _, key := range []string{"background", "coverHorizontal", "boxArt"} {
 		if image := gogImage(payload.Images[key]); image != "" {
 			game.CoverURL = image
 			break

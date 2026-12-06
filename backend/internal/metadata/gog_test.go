@@ -20,9 +20,11 @@ const gogCatalog = `{"currentlyShownProductCount":3,"products":[
 	 "productType":"game","developers":["CD PROJEKT RED"],"publishers":["CD PROJEKT RED"],
 	 "genres":[{"name":"Role-playing","slug":"rpg"},{"name":"Action","slug":"action"},{"name":"","slug":"empty"}],
 	 "releaseDate":"2012.04.17","coverVertical":"https://images.gog-statics.com/v.jpg",
-	 "coverHorizontal":"https://images.gog-statics.com/h.png","storeLink":"https://www.gog.com/en/game/the_witcher_2"},
+	 "coverHorizontal":"https://images.gog-statics.com/h.png","logo":"https://images.gog-statics.com/watermark.png",
+	 "galaxyBackgroundImage":"https://images.gog-statics.com/wide.jpg","storeLink":"https://www.gog.com/en/game/the_witcher_2"},
 	{"id":"1873288224","title":"The Witcher 3: Wild Hunt","productType":"game",
-	 "developers":["  "],"publishers":null,"genres":[],"releaseDate":"not a date","coverVertical":""},
+	 "developers":["  "],"publishers":null,"genres":[],"releaseDate":"not a date","coverVertical":"",
+	 "coverHorizontal":"https://images.gog-statics.com/h3.png"},
 	{"id":"1903214552","title":"Witcher Cartography","productType":"movie"},
 	{"id":"","title":"No Id","productType":"game"}]}`
 
@@ -84,8 +86,8 @@ func TestGOGSearchKeepsGamesAndCarriesDetail(t *testing.T) {
 	if d.ReleasedAt == nil || d.ReleasedAt.Year() != 2012 || d.ReleasedAt.Month() != time.April {
 		t.Errorf("released = %v, want 2012-04-17 parsed from the dotted form", d.ReleasedAt)
 	}
-	if !strings.HasPrefix(d.CoverURL, "https://") {
-		t.Errorf("cover = %q, want the https horizontal cover", d.CoverURL)
+	if d.CoverURL != "https://images.gog-statics.com/wide.jpg" {
+		t.Errorf("cover = %q, want the wide key-art JPEG rather than the 2 MB hero PNG", d.CoverURL)
 	}
 	if d.StoreURL != "https://www.gog.com/en/game/the_witcher_2" {
 		t.Errorf("store url = %q", d.StoreURL)
@@ -95,6 +97,10 @@ func TestGOGSearchKeepsGamesAndCarriesDetail(t *testing.T) {
 	second := *hits[1].Detail
 	if len(second.Developers) != 0 || len(second.Genres) != 0 || second.ReleasedAt != nil {
 		t.Errorf("empty fields were filled in: %+v", second)
+	}
+	// With no background image the hero is still better than nothing.
+	if second.CoverURL != "https://images.gog-statics.com/h3.png" {
+		t.Errorf("fallback cover = %q, want the hero when the background is absent", second.CoverURL)
 	}
 }
 
@@ -163,8 +169,8 @@ func TestGOGFetchBasicsFromProductEndpoint(t *testing.T) {
 	if game.Title == "" {
 		t.Error("title missing")
 	}
-	if !strings.HasPrefix(game.CoverURL, "https://") {
-		t.Errorf("cover = %q, want the protocol-relative URL upgraded to https", game.CoverURL)
+	if game.CoverURL != "https://images-1.gog-statics.com/bg.jpg" {
+		t.Errorf("cover = %q, want the protocol-relative background upgraded to https, not the 100x60 logo", game.CoverURL)
 	}
 	if game.StoreURL != "https://www.gog.com/game/the_witcher_2" {
 		t.Errorf("store url = %q", game.StoreURL)

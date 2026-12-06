@@ -309,16 +309,22 @@ backup.
       title, cover and store URL rather than failing. And GOG orders by popularity, so
       "witcher 2" answers twenty games with The Witcher 2 last; the provider takes the
       page and ranks it by title match, which puts that row first. GOG publishes no
-      blurb, so summary and description keep whatever the row already had. Both pages
-      offer a source picker, and a candidate carries the source it came from so applying
-      cannot silently re-read from another one. Verified live against production GOG
+      blurb, so summary and description keep whatever the row already had. Covers prefer
+      GOG's wide key-art JPEG over the storefront hero PNG: the hero is a 2.1 MB 1600x740
+      PNG for a slot the client renders at 460/215, and all it adds is the title
+      wordmark, which the library draws as text. Measured live that is 538 KB after a
+      search or 327 KB on a cold fetch, both the same artwork. The by-id record's `logo`
+      is a 100x60 wordmark and its icons are 128x128, so neither is offered as a cover:
+      an earlier draft picked the 100x60 one. Both pages offer a source picker, and a
+      candidate carries the source it came from so applying cannot silently re-read from
+      another one. Verified live against production GOG
       behind `GAMEDEPOT_LIVE_METADATA=1`, and end to end through the dashboard: creating
-      from product 1207658930 produced the full title, `2012-04-17`, an imported
-      1600x740 PNG cover, CD PROJEKT RED as developer and publisher, and three genre
-      tags. Remaining: Epic. Its metadata sits behind the catalog service's bearer
-      token, so the adapter's existing authorized GET is the right door, but the payload
-      shape cannot be confirmed without an operator account, and writing a parser against
-      a guess is worse than leaving it. This needs one live Epic login.
+      from product 1207658930 produced the full title, `2012-04-17`, an imported key-art
+      cover, CD PROJEKT RED as developer and publisher, and three genre tags. Remaining:
+      Epic. Its metadata sits behind the catalog service's bearer token, so the adapter's
+      existing authorized GET is the right door, but the payload shape cannot be proven
+      without an operator account, and writing a parser against a guess is worse than
+      leaving it. This needs one live Epic login.
 - [ ] Cache node for LAN and offline use. Deferred past version 1 by decision: v1 ships
       before any cache work starts (see the future-ideas section).
 
