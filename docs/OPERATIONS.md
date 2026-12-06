@@ -43,6 +43,7 @@ DELETE FROM settings WHERE key = 'setup_token';
 | `PORT` | no | `4000` | Listen port |
 | `GAMEDEPOT_CREDENTIAL_KEY` | for store features | none | 32 bytes, hex or base64 |
 | `GAMEDEPOT_STORE` | no | `false` | Enables store ingestion |
+| `GAMEDEPOT_METADATA` | no | `true` | Enables the Steam metadata lookup on the game page; manual editing always works |
 | `METADATA_TIMEOUT` | no | `5000` | Milliseconds per provider request |
 | `CHECK_FOR_UPDATES` | no | `true` in production | Set `false` to disable |
 | `LOG_LEVEL` | no | `info` | `debug`, `info`, `warn`, `error` |

@@ -94,15 +94,18 @@ type Company struct {
 }
 
 type Game struct {
-	ID            pgtype.UUID
-	Slug          string
-	Name          string
-	Summary       string
-	Description   string
-	CoverObjectID pgtype.UUID
-	ReleasedAt    pgtype.Timestamptz
-	CreatedAt     pgtype.Timestamptz
-	UpdatedAt     pgtype.Timestamptz
+	ID               pgtype.UUID
+	Slug             string
+	Name             string
+	Summary          string
+	Description      string
+	CoverObjectID    pgtype.UUID
+	ReleasedAt       pgtype.Timestamptz
+	CreatedAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
+	MetadataProvider string
+	MetadataID       string
+	MetadataSyncedAt pgtype.Timestamptz
 }
 
 type GameCompany struct {

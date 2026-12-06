@@ -12,6 +12,24 @@
   <main class="mx-auto max-w-3xl px-6 py-8">
     <h1 class="text-xl font-semibold mb-4">{{.Game.Name}}</h1>
     {{template "flash" .}}
+    <section class="mb-8 rounded-lg border border-zinc-800 bg-zinc-900/30 p-4">
+      <div class="flex items-baseline justify-between gap-4 mb-1">
+        <h2 class="text-lg">Metadata</h2>
+        <span class="text-xs text-zinc-500">
+          {{if .Game.MetadataProvider}}From <span class="font-mono">{{.Game.MetadataProvider}}</span>: <span class="font-mono">{{.Game.MetadataID}}</span>{{else}}Hand-entered{{end}}
+        </span>
+      </div>
+      {{if .MetadataProvider}}
+      <p class="text-sm text-zinc-400 mb-3">Look the title up on {{.MetadataProvider}} and apply a match as a starting point. Every field below stays editable by hand afterwards.</p>
+      <input type="search" name="q" placeholder="Search {{.MetadataProvider}} by title"
+             hx-get="/dashboard/games/{{uuid .Game.ID}}/metadata/search" hx-target="#game-metadata-results" hx-swap="innerHTML"
+             hx-trigger="keyup changed delay:400ms, search"
+             class="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2" />
+      <div id="game-metadata-results" class="mt-3"></div>
+      {{else}}
+      <p class="text-sm text-zinc-400">No metadata provider is configured (GAMEDEPOT_METADATA). Fill the form in by hand &mdash; that path is always available.</p>
+      {{end}}
+    </section>
     <form method="post" action="/dashboard/games/{{uuid .Game.ID}}" class="space-y-3 mb-8">
       <input type="hidden" name="_csrf" value="{{.CSRF}}">
       <label class="block">
@@ -31,8 +49,32 @@
         <textarea name="description" rows="4" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">{{.Game.Description}}</textarea>
       </label>
       <label class="block">
+        <span class="text-sm">Release date</span>
+        <input type="date" name="released_at" value="{{if .Game.ReleasedAt.Valid}}{{.Game.ReleasedAt.Time.Format "2006-01-02"}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+      </label>
+      <label class="block">
         <span class="text-sm">Cover object id</span>
         <input name="cover_object_id" value="{{if .Game.CoverObjectID.Valid}}{{uuid .Game.CoverObjectID}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+      </label>
+      <div class="grid sm:grid-cols-2 gap-3">
+        <label class="block">
+          <span class="text-sm">Developers</span>
+          <select name="developers" multiple size="4" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+            {{range .AllCompanies}}<option value="{{uuid .ID}}" {{if index $.DeveloperIDs (uuid .ID)}}selected{{end}}>{{.Name}}</option>{{end}}
+          </select>
+        </label>
+        <label class="block">
+          <span class="text-sm">Publishers</span>
+          <select name="publishers" multiple size="4" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+            {{range .AllCompanies}}<option value="{{uuid .ID}}" {{if index $.PublisherIDs (uuid .ID)}}selected{{end}}>{{.Name}}</option>{{end}}
+          </select>
+        </label>
+      </div>
+      <label class="block">
+        <span class="text-sm">Tags</span>
+        <select name="tags" multiple size="5" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+          {{range .AllTags}}<option value="{{uuid .ID}}" {{if index $.TagIDs (uuid .ID)}}selected{{end}}>{{.Name}}</option>{{end}}
+        </select>
       </label>
       <button class="rounded bg-lime-600 px-4 py-2 font-medium">Save</button>
     </form>

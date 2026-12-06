@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // baseEnv pins the required variables and blanks the store ones: config treats an
@@ -15,6 +16,8 @@ func baseEnv(t *testing.T) {
 	t.Setenv("GAMEDEPOT_CREDENTIAL_KEY", "")
 	t.Setenv("GAMEDEPOT_INTEGRITY_INTERVAL", "")
 	t.Setenv("GAMEDEPOT_CLEANUP_INTERVAL", "")
+	t.Setenv("GAMEDEPOT_METADATA", "")
+	t.Setenv("METADATA_TIMEOUT", "")
 }
 
 func TestStoreEnabledRequiresKey(t *testing.T) {
@@ -84,5 +87,31 @@ func TestMaintenanceIntervalDefaultsAndOverride(t *testing.T) {
 	t.Setenv("GAMEDEPOT_CLEANUP_INTERVAL", "not-a-duration")
 	if _, err := Load(); err == nil {
 		t.Fatal("an unparseable interval must fail at boot")
+	}
+}
+
+func TestMetadataDefaultsAndOverride(t *testing.T) {
+	baseEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.MetadataEnabled || cfg.MetadataTimeout != 5*time.Second {
+		t.Fatalf("defaults = enabled %v, timeout %v", cfg.MetadataEnabled, cfg.MetadataTimeout)
+	}
+	t.Setenv("GAMEDEPOT_METADATA", "false")
+	t.Setenv("METADATA_TIMEOUT", "1500")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MetadataEnabled || cfg.MetadataTimeout != 1500*time.Millisecond {
+		t.Fatalf("override = enabled %v, timeout %v", cfg.MetadataEnabled, cfg.MetadataTimeout)
+	}
+	for _, bad := range []string{"0", "-1", "soon"} {
+		t.Setenv("METADATA_TIMEOUT", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("METADATA_TIMEOUT=%q must be refused", bad)
+		}
 	}
 }

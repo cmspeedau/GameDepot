@@ -87,8 +87,12 @@ configuration, and the desktop can list it through the API.
 - [x] Release build: 4 MiB chunks, SHA-256 over plaintext, AES-256-GCM per object,
       canonical manifest, manifest digest.
 - [x] Atomic publish: temp write, fsync, rename, manifest last.
-- [~] Depot routes for manifest and object reads, with range support. Reads work;
-      range support is deferred (objects are the resume unit at 4 MiB).
+- [x] Depot routes for manifest and object reads, with range support. Object reads
+      advertise `Accept-Ranges: bytes`; a single-byte-range `Range` header — explicit,
+      open-ended or suffix form — answers `206` with `Content-Range` and streams just
+      that window, and a range that is unsatisfiable or malformed answers `416` with
+      `bytes */total`. Objects stay the resume unit at 4 MiB; the range lets a client
+      restart inside one. Covered by server tests.
 - [x] Integrity check that rehashes every object in a release.
 - [x] Task registry with progress, logs and cancellation. Progress and logs work;
       cancellation now rides the task context and the dashboard exposes a cancel
@@ -249,7 +253,28 @@ backup.
       compatibility recording endpoint. Desktop fetches the recipe before launch and
       applies its profile, and records `works`/`broken` from the process exit. Remaining:
       live verification of a real launch and compatibility recording end to end.
-- [ ] Metadata providers with a manual fallback.
+- [~] Metadata providers with a manual fallback. Steam's public storefront is the first
+      provider (`internal/metadata`: a `Provider` interface with `Search` and `Fetch`,
+      no key and no account, which is why it suits a self-hosted instance). The game
+      page carries a lookup box whose HTMX fragment lists app candidates; applying one
+      copies the title, summary, description, release date, developers, publishers and
+      genres onto the game and pulls the cover into the object store, so catalog art
+      stays local and offline. Provenance lands in `games.metadata_provider`,
+      `metadata_id` and `metadata_synced_at` (migration 00009); an empty provider means
+      the row was entered by hand, and that path always works — with
+      `GAMEDEPOT_METADATA=false` the panel says so instead of offering a lookup that
+      cannot answer, and a failed or empty search points back at the form rather than
+      reading as an error. Manual entry now covers every field a provider writes
+      (release date, developers, publishers, tags), which the game form had omitted.
+      Verified live against production Steam: search, fetch, field normalisation, cover
+      import as a content-addressed object, and the redirect-flash path through the
+      dashboard, repeatable behind `GAMEDEPOT_LIVE_METADATA=1`. That run surfaced a
+      schema bug worth recording: `game_companies` was keyed on (game_id, company_id)
+      while carrying a `role` column, so a self-published title lost its publisher
+      silently under `LinkGameCompany`'s `ON CONFLICT DO NOTHING`. Migration 00010
+      widens the key to include role, guarded by a `GAMEDEPOT_LIVE_DB=1` test that
+      fails against the old constraint. Remaining: providers beyond Steam, and offering
+      a lookup when a game is created rather than only on explicit apply.
 - [ ] Cache node for LAN and offline use (see below).
 
 Exit criteria: a store title ingests without a local copy, and a save round-trips

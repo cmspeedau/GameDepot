@@ -531,6 +531,20 @@ func (q *Queries) UnlinkGameCompanies(ctx context.Context, gameID pgtype.UUID) e
 	return err
 }
 
+const unlinkGameCompaniesByRole = `-- name: UnlinkGameCompaniesByRole :exec
+DELETE FROM game_companies WHERE game_id = $1 AND role = $2
+`
+
+type UnlinkGameCompaniesByRoleParams struct {
+	GameID pgtype.UUID
+	Role   string
+}
+
+func (q *Queries) UnlinkGameCompaniesByRole(ctx context.Context, arg UnlinkGameCompaniesByRoleParams) error {
+	_, err := q.db.Exec(ctx, unlinkGameCompaniesByRole, arg.GameID, arg.Role)
+	return err
+}
+
 const unlinkGameTags = `-- name: UnlinkGameTags :exec
 DELETE FROM game_tags WHERE game_id = $1
 `

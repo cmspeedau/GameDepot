@@ -20,6 +20,7 @@ import (
 	"github.com/cmspeedau/gamedepot/internal/config"
 	db "github.com/cmspeedau/gamedepot/internal/database/db"
 	"github.com/cmspeedau/gamedepot/internal/ingest"
+	"github.com/cmspeedau/gamedepot/internal/metadata"
 	"github.com/cmspeedau/gamedepot/internal/secrets"
 	"github.com/cmspeedau/gamedepot/internal/tasks"
 	"github.com/cmspeedau/gamedepot/internal/version"
@@ -35,6 +36,7 @@ type Server struct {
 	tasks     *tasks.Registry
 	secrets   *secrets.Box
 	ingestSvc *ingest.Service
+	metadata  metadata.Provider
 	templates *template.Template
 	static    fs.FS
 }
@@ -55,6 +57,10 @@ func New(cfg config.Config, pool *pgxpool.Pool) *Server {
 		}
 	}
 	s.ingestSvc = ingest.NewService(s.db, s.stagingRoot(), s.depotRoot())
+	// Metadata is optional: with it off the game page still edits every field by hand.
+	if cfg.MetadataEnabled {
+		s.metadata = metadata.NewSteam(cfg.MetadataTimeout)
+	}
 
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"uuid": func(u pgtype.UUID) string {
@@ -137,6 +143,8 @@ func (s *Server) Handler() http.Handler {
 	dash.POST("/games/:id", s.handleGameUpdate)
 	dash.POST("/games/:id/delete", s.handleGameDelete)
 	dash.POST("/games/:id/versions", s.handleCreateVersion)
+	dash.GET("/games/:id/metadata/search", s.handleGameMetadataSearch)
+	dash.POST("/games/:id/metadata/apply", s.handleGameMetadataApply)
 	dash.POST("/games/:id/recipe", s.handleSaveRunnerRecipe)
 	dash.POST("/games/:id/recipe/delete", s.handleDeleteRunnerRecipe)
 	dash.POST("/versions/:id/launches", s.handleCreateLaunch)

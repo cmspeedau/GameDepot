@@ -29,6 +29,12 @@ type Config struct {
 	// store credentials, empty when unset.
 	StoreEnabled  bool
 	CredentialKey string
+
+	// Metadata lookup (phase 7). Enabled turns on the optional provider used from
+	// the game page; Timeout bounds each provider request. Manual editing works
+	// either way, so disabling this only removes a convenience.
+	MetadataEnabled bool
+	MetadataTimeout time.Duration
 }
 
 func Load() (Config, error) {
@@ -42,6 +48,8 @@ func Load() (Config, error) {
 		IntegrityInterval:   24 * time.Hour,
 		CleanupInterval:     time.Hour,
 		StoreUpdateInterval: 6 * time.Hour,
+		MetadataEnabled:     true,
+		MetadataTimeout:     5 * time.Second,
 	}
 
 	if v := os.Getenv("DATABASE_URL"); v != "" {
@@ -96,6 +104,20 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("invalid GAMEDEPOT_STORE: %w", err)
 		}
 		c.StoreEnabled = b
+	}
+	if v := os.Getenv("GAMEDEPOT_METADATA"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return c, fmt.Errorf("invalid GAMEDEPOT_METADATA: %w", err)
+		}
+		c.MetadataEnabled = b
+	}
+	if v := os.Getenv("METADATA_TIMEOUT"); v != "" {
+		ms, err := strconv.Atoi(v)
+		if err != nil || ms <= 0 {
+			return c, fmt.Errorf("invalid METADATA_TIMEOUT %q: want a positive number of milliseconds", v)
+		}
+		c.MetadataTimeout = time.Duration(ms) * time.Millisecond
 	}
 	c.CredentialKey = strings.TrimSpace(os.Getenv("GAMEDEPOT_CREDENTIAL_KEY"))
 	// Validate the key's shape at boot rather than at the first credential write: the

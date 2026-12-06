@@ -16,6 +16,9 @@ ON CONFLICT DO NOTHING;
 -- name: UnlinkGameCompanies :exec
 DELETE FROM game_companies WHERE game_id = $1;
 
+-- name: UnlinkGameCompaniesByRole :exec
+DELETE FROM game_companies WHERE game_id = $1 AND role = $2;
+
 -- name: ListCompaniesForGame :many
 SELECT c.id, c.name, gc.role FROM companies c JOIN game_companies gc ON gc.company_id = c.id WHERE gc.game_id = $1;
 

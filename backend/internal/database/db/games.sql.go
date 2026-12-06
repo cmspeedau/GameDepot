@@ -36,7 +36,7 @@ func (q *Queries) CountGamesPage(ctx context.Context, name string) (int64, error
 const createGame = `-- name: CreateGame :one
 INSERT INTO games (id, slug, name, summary, description, cover_object_id, released_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at
+RETURNING id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at, metadata_provider, metadata_id, metadata_synced_at
 `
 
 type CreateGameParams struct {
@@ -70,6 +70,9 @@ func (q *Queries) CreateGame(ctx context.Context, arg CreateGameParams) (Game, e
 		&i.ReleasedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MetadataProvider,
+		&i.MetadataID,
+		&i.MetadataSyncedAt,
 	)
 	return i, err
 }
@@ -84,7 +87,7 @@ func (q *Queries) DeleteGame(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getGameByID = `-- name: GetGameByID :one
-SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at
+SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at, metadata_provider, metadata_id, metadata_synced_at
 FROM games WHERE id = $1
 `
 
@@ -101,12 +104,15 @@ func (q *Queries) GetGameByID(ctx context.Context, id pgtype.UUID) (Game, error)
 		&i.ReleasedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MetadataProvider,
+		&i.MetadataID,
+		&i.MetadataSyncedAt,
 	)
 	return i, err
 }
 
 const getGameBySlug = `-- name: GetGameBySlug :one
-SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at
+SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at, metadata_provider, metadata_id, metadata_synced_at
 FROM games WHERE slug = $1
 `
 
@@ -123,12 +129,15 @@ func (q *Queries) GetGameBySlug(ctx context.Context, slug string) (Game, error) 
 		&i.ReleasedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MetadataProvider,
+		&i.MetadataID,
+		&i.MetadataSyncedAt,
 	)
 	return i, err
 }
 
 const listGames = `-- name: ListGames :many
-SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at
+SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at, metadata_provider, metadata_id, metadata_synced_at
 FROM games ORDER BY name ASC
 `
 
@@ -151,6 +160,9 @@ func (q *Queries) ListGames(ctx context.Context) ([]Game, error) {
 			&i.ReleasedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MetadataProvider,
+			&i.MetadataID,
+			&i.MetadataSyncedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -163,7 +175,7 @@ func (q *Queries) ListGames(ctx context.Context) ([]Game, error) {
 }
 
 const listGamesPage = `-- name: ListGamesPage :many
-SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at
+SELECT id, slug, name, summary, description, cover_object_id, released_at, created_at, updated_at, metadata_provider, metadata_id, metadata_synced_at
 FROM games
 WHERE name ILIKE $1
 ORDER BY name ASC
@@ -196,6 +208,9 @@ func (q *Queries) ListGamesPage(ctx context.Context, arg ListGamesPageParams) ([
 			&i.ReleasedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MetadataProvider,
+			&i.MetadataID,
+			&i.MetadataSyncedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -218,6 +233,22 @@ type SetGameCoverParams struct {
 
 func (q *Queries) SetGameCover(ctx context.Context, arg SetGameCoverParams) error {
 	_, err := q.db.Exec(ctx, setGameCover, arg.ID, arg.CoverObjectID)
+	return err
+}
+
+const setGameMetadataRef = `-- name: SetGameMetadataRef :exec
+UPDATE games SET metadata_provider=$2, metadata_id=$3, metadata_synced_at=now(), updated_at=now()
+WHERE id = $1
+`
+
+type SetGameMetadataRefParams struct {
+	ID               pgtype.UUID
+	MetadataProvider string
+	MetadataID       string
+}
+
+func (q *Queries) SetGameMetadataRef(ctx context.Context, arg SetGameMetadataRefParams) error {
+	_, err := q.db.Exec(ctx, setGameMetadataRef, arg.ID, arg.MetadataProvider, arg.MetadataID)
 	return err
 }
 
