@@ -591,19 +591,56 @@ func TestProviderContract(t *testing.T) {
 	var _ store.Provider = (*Client)(nil)
 }
 
-// TestLibraryDecodeFailureNamesTheField is the difference between an operator seeing
-// "unexpected response" and seeing which field broke. It also proves the message carries
-// key names only: this endpoint's payload sits behind a session, so a quoted body would
-// put a credential in the server log and on the dashboard task page.
+// TestLibraryAcceptsPlatformAsArrayOrString pins the provider shape that broke the page.
+// Epic sends `platform` as an array on real records; a plain string field rejected the
+// whole response, so the operator saw an error instead of a library. Both forms must work,
+// because the account's own records mix them.
+func TestLibraryAcceptsPlatformAsArrayOrString(t *testing.T) {
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		pages: []map[string]any{
+			{"records": []any{
+				map[string]any{"namespace": "ns1", "catalogItemId": "i1", "appName": "appA",
+					"sandboxName": "Array Platforms", "platform": []string{"Windows", "Mac"}},
+				map[string]any{"namespace": "ns2", "catalogItemId": "i2", "appName": "appB",
+					"sandboxName": "String Platform", "platform": "Linux"},
+			}, "responseMetadata": map[string]any{"nextCursor": ""}},
+		},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatalf("a platform array must decode: %v", err)
+	}
+	if len(games) != 2 {
+		t.Fatalf("games = %+v, want both records", games)
+	}
+	platforms := map[string]string{}
+	for _, g := range games {
+		platforms[g.ID] = strings.Join(g.Platforms, ",")
+	}
+	// One record carrying two platforms must yield both, canonical and sorted, exactly as
+	// two records carrying one each did before.
+	if got := platforms["ns1/i1"]; got != "macos,windows" {
+		t.Errorf("array record platforms = %q, want macos,windows", got)
+	}
+	if got := platforms["ns2/i2"]; got != "linux" {
+		t.Errorf("string record platforms = %q, want linux", got)
+	}
+}
+
+// TestLibraryDecodeFailureNamesTheField keeps the diagnostic honest for the next mismatch.
+// A number is neither form the field accepts, so it must still fail loudly, name what it
+// expected, list the top-level keys, and never repeat the body: this endpoint sits behind
+// a session and the same file exchanges access and refresh tokens.
 func TestLibraryDecodeFailureNamesTheField(t *testing.T) {
 	s := &libraryStub{
 		auth: "Bearer test-token",
 		pages: []map[string]any{
 			{
 				"records": []any{
-					// platform as an array: a plausible provider shape, and one a
-					// string field rejects outright.
-					map[string]any{"namespace": "ns1", "catalogItemId": "i1", "platform": []string{"Windows"}},
+					map[string]any{"namespace": "ns1", "catalogItemId": "i1", "platform": 12},
 				},
 				"responseMetadata": map[string]any{"nextCursor": ""},
 				"secret":           "super-secret-session-value",
@@ -612,22 +649,17 @@ func TestLibraryDecodeFailureNamesTheField(t *testing.T) {
 	}
 	newLibraryStub(t, s)
 
-	if _, err := s.client().Library(context.Background()); err != nil {
-		msg := err.Error()
-		for _, want := range []string{"library returned an unexpected response", "platform", "JSON", "bytes"} {
-			if !strings.Contains(msg, want) {
-				t.Errorf("error %q does not mention %q", msg, want)
-			}
-		}
-		if strings.Contains(msg, "super-secret-session-value") {
-			t.Errorf("the error repeated the response body: %q", msg)
-		}
-		// Key names are allowed; they are what distinguishes a wrong type from a wrong
-		// endpoint.
-		if !strings.Contains(msg, "records") {
-			t.Errorf("error should name the top-level keys, got %q", msg)
-		}
-		return
+	_, err := s.client().Library(context.Background())
+	if err == nil {
+		t.Fatal("a numeric platform must not decode silently")
 	}
-	t.Error("a non-string platform field must not decode silently")
+	msg := err.Error()
+	for _, want := range []string{"library returned an unexpected response", "string or an array of strings", "JSON", "keys: records"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not mention %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "super-secret-session-value") {
+		t.Errorf("the error repeated the response body: %q", msg)
+	}
 }

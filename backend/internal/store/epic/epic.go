@@ -284,13 +284,37 @@ type Entitlement struct {
 
 // LibraryRecord is one product record from Epic's library service.
 type LibraryRecord struct {
-	Namespace     string `json:"namespace"`
-	CatalogItemID string `json:"catalogItemId"`
-	AppName       string `json:"appName"`
-	SandboxName   string `json:"sandboxName"`
-	Platform      string `json:"platform"`
-	RecordType    string `json:"recordType"`
-	SandboxType   string `json:"sandboxType"`
+	Namespace     string     `json:"namespace"`
+	CatalogItemID string     `json:"catalogItemId"`
+	AppName       string     `json:"appName"`
+	SandboxName   string     `json:"sandboxName"`
+	Platforms     stringList `json:"platform"`
+	RecordType    string     `json:"recordType"`
+	SandboxType   string     `json:"sandboxType"`
+}
+
+// stringList accepts a JSON field that arrives either as one string or as an array of
+// them. Epic does both depending on the record: the library's platform field came back as
+// an array on a real account and broke the whole page, because a plain string field
+// rejects it and every record on that page is lost with it.
+//
+// A single value is normalised to a one-element list rather than kept as a special case,
+// so consumers have one shape to iterate.
+type stringList []string
+
+func (s *stringList) UnmarshalJSON(data []byte) error {
+	var one string
+	if err := json.Unmarshal(data, &one); err == nil {
+		*s = stringList{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return fmt.Errorf("epic: expected a string or an array of strings, got %s",
+			store.ResponseShape(data))
+	}
+	*s = many
+	return nil
 }
 
 // Item is a listable product: named, deduplicated, carrying what acquisition needs.
@@ -340,19 +364,21 @@ func platformsFor(records []LibraryRecord) map[string][]string {
 	seen := map[string]map[string]bool{}
 	out := map[string][]string{}
 	for _, r := range records {
-		p := canonicalPlatform(r.Platform)
-		if p == "" {
-			continue
-		}
 		key := r.Namespace + "/" + r.CatalogItemID
-		if seen[key] == nil {
-			seen[key] = map[string]bool{}
+		for _, raw := range r.Platforms {
+			p := canonicalPlatform(raw)
+			if p == "" {
+				continue
+			}
+			if seen[key] == nil {
+				seen[key] = map[string]bool{}
+			}
+			if seen[key][p] {
+				continue
+			}
+			seen[key][p] = true
+			out[key] = append(out[key], p)
 		}
-		if seen[key][p] {
-			continue
-		}
-		seen[key][p] = true
-		out[key] = append(out[key], p)
 	}
 	for key := range out {
 		sort.Strings(out[key])
