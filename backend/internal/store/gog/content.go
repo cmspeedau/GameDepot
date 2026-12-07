@@ -232,6 +232,24 @@ func normalizeDepotPath(path string) string {
 // characters. Braces are expected: they mark the parameters substituted per chunk.
 var unsafeTemplateChars = regexp.MustCompile(`[\s\x00-\x1f]`)
 
+// responseShape names what a body looks like without quoting any of it. A secure link
+// response is a list of signed download URLs, so a failure reports its class and length
+// rather than its content: a signed URL in a log is a credential.
+func responseShape(body []byte) string {
+	switch {
+	case len(body) == 0:
+		return "empty"
+	case len(body) > 1 && body[0] == 0x1f && body[1] == 0x8b:
+		return "gzip, undecoded"
+	case body[0] == '<':
+		return "HTML, not JSON"
+	case body[0] == '{' || body[0] == '[':
+		return "JSON"
+	default:
+		return "unrecognised"
+	}
+}
+
 // SecureLinks signs the chunk-download endpoints for a product. Every chunk URL must
 // come from here; the older direct paths 404. Tokens are time-limited, so an ingest
 // that stalls may need a fresh signing pass.
@@ -249,7 +267,12 @@ func (c *Client) SecureLinks(ctx context.Context, productID string) ([]SecureEnd
 		URLs []SecureEndpoint `json:"urls"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, errors.New("gog: secure link response was not readable")
+		// The cause has to survive: "not readable" told an operator nothing while the
+		// real reason was a json error naming a field. The body itself is never quoted,
+		// because a secure link response is a list of signed download URLs and a signed
+		// URL in a log is a credential. responseShape says whether it was JSON at all.
+		return nil, fmt.Errorf("gog: secure link response was not readable: %w (%d bytes, %s)",
+			err, len(body), responseShape(body))
 	}
 	out := make([]SecureEndpoint, 0, len(parsed.URLs))
 	for _, e := range parsed.URLs {

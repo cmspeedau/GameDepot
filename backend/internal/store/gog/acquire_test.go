@@ -453,6 +453,72 @@ func TestSecureLinksNoneIsAnError(t *testing.T) {
 	}
 }
 
+// TestSecureLinksNamesTheDecodeFailure is the point of the change: "not readable" was
+// reported to an operator with no way to say what about it was unreadable.
+func TestSecureLinksNamesTheDecodeFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// priority arrives as a string, so the field that broke is named by encoding/json.
+		_, _ = w.Write([]byte(`{"urls":[{"url_format":"https://cdn.example/{path}","priority":"high"}]}`))
+	}))
+	defer srv.Close()
+	c := NewClient(Config{ContentSystemURL: srv.URL, HTTPClient: srv.Client()}, Tokens{AccessToken: "t"})
+	_, err := c.SecureLinks(context.Background(), product)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, want := range []string{"secure link response was not readable", "priority", "JSON"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// TestSecureLinksDoesNotQuoteTheBody guards the reason the body is never echoed: a
+// secure link response is a list of signed download URLs, and a signed URL in a log is
+// a credential that grants a download.
+func TestSecureLinksDoesNotQuoteTheBody(t *testing.T) {
+	const signed = "https://cdn.example/chunks?signature=SECRET123&timestamp=99"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><body><a href=\"" + signed + "\">login</a></body></html>"))
+	}))
+	defer srv.Close()
+	c := NewClient(Config{ContentSystemURL: srv.URL, HTTPClient: srv.Client()}, Tokens{AccessToken: "t"})
+	_, err := c.SecureLinks(context.Background(), product)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if strings.Contains(err.Error(), "SECRET123") || strings.Contains(err.Error(), "timestamp=99") {
+		t.Errorf("error leaked the response body: %q", err)
+	}
+	if !strings.Contains(err.Error(), "HTML, not JSON") {
+		t.Errorf("error should classify the payload instead: %q", err)
+	}
+}
+
+func TestResponseShape(t *testing.T) {
+	cases := []struct {
+		body string
+		want string
+	}{
+		{"", "empty"},
+		{"{", "JSON"},
+		{"[", "JSON"},
+		{"<html>", "HTML, not JSON"},
+		{"binary", "unrecognised"},
+	}
+	for _, tc := range cases {
+		if got := responseShape([]byte(tc.body)); got != tc.want {
+			t.Errorf("responseShape(%q) = %q, want %q", tc.body, got, tc.want)
+		}
+	}
+	// The gzip arm needs raw bytes, which a string literal cannot hold honestly.
+	if got := responseShape([]byte{0x1f, 0x8b, 0x08, 0x00}); got != "gzip, undecoded" {
+		t.Errorf("responseShape(gzip magic) = %q, want %q", got, "gzip, undecoded")
+	}
+}
+
 func TestDepotManifestSkipsNonFilesAndNormalisesPaths(t *testing.T) {
 	s := newStubContent(t)
 	s.addFile(m9hash, `Sub\file.bin`, []byte("abc"))
