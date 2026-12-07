@@ -404,6 +404,21 @@ func TestLiveDashboardAuthorization(t *testing.T) {
 		}
 	}
 
+	// The home page must actually render the administrator's tier. handleDashboard passes
+	// Username by hand, and render() only fills IsAdmin when Username is absent — so a
+	// missing key there silently drops the admin nav and cards from this page alone, at
+	// 200, with nothing in the response to distinguish it from a player's home.
+	if w := as(http.MethodGet, "/dashboard", admin); !strings.Contains(w.Body.String(), `class="subnav-tab"`) {
+		t.Error("administrator home renders no admin tier — IsAdmin is not reaching the template")
+	}
+	// Discovery is an administrator's page even when no credential key is configured.
+	if w := as(http.MethodGet, "/dashboard", admin); !strings.Contains(w.Body.String(), `href="/dashboard/stores"`) {
+		t.Error("administrator home does not link store connections")
+	}
+	if w := as(http.MethodGet, "/dashboard", player); strings.Contains(w.Body.String(), `class="subnav-tab"`) {
+		t.Error("player home renders an admin tier")
+	}
+
 	// A normal user is refused every route that changes the instance or reads someone
 	// else's data, including the ones the nav merely hides.
 	for _, path := range []string{"/dashboard/games", "/dashboard/games/new", "/dashboard/users",
@@ -693,6 +708,7 @@ func TestLivePlayerSurface(t *testing.T) {
 	// The player pages open for a non-admin, and each renders its own content.
 	for path, marker := range map[string]string{
 		"/dashboard/library":  "Library",
+		"/dashboard/activity": "Activity",
 		"/dashboard/my-saves": "Cloud saves",
 		"/dashboard/settings": "Paired devices",
 	} {

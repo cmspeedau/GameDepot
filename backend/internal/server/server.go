@@ -81,11 +81,11 @@ func New(cfg config.Config, pool *pgxpool.Pool) *Server {
 			}
 			return uuid.UUID(u.Bytes).String()
 		},
-		"pct": func(f float64) int { return int(f * 100) },
+		"pct":   func(f float64) int { return int(f * 100) },
 		"bytes": humanBytes,
-		"join": func(ss []string, sep string) string { return strings.Join(ss, sep) },
-		"add":  func(a, b int) int { return a + b },
-		"sub":  func(a, b int) int { return a - b },
+		"join":  func(ss []string, sep string) string { return strings.Join(ss, sep) },
+		"add":   func(a, b int) int { return a + b },
+		"sub":   func(a, b int) int { return a - b },
 		"listURL": func(base string, page int, search string) string {
 			u := base + "?page=" + strconv.Itoa(page)
 			if search != "" {
@@ -300,6 +300,9 @@ func (s *Server) render(c *gin.Context, name string, data gin.H) {
 	if sess, ok := c.Get("session"); ok {
 		if ss, ok := sess.(*auth.Session); ok {
 			data["CSRF"] = base64.RawURLEncoding.EncodeToString(ss.CSRF)
+			// Supplying Username here suppresses the lookup below, which is what fills
+			// IsAdmin as a side effect. A handler that sets one must set both, or the
+			// admin tier of the nav silently disappears from that page.
 			if _, ok := data["Username"]; !ok {
 				if user, err := s.db.GetUserByID(c.Request.Context(), pgtype.UUID{Bytes: ss.UserID, Valid: true}); err == nil {
 					data["Username"] = user.Username
@@ -497,6 +500,7 @@ func (s *Server) handleDashboard(c *gin.Context) {
 	s.render(c, "dashboard.html", gin.H{
 		"Title":         "Dashboard",
 		"Username":      user.Username,
+		"IsAdmin":       user.Admin,
 		"StoresEnabled": s.storesReady(),
 	})
 }

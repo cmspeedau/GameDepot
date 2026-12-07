@@ -350,4 +350,27 @@ func TestAdminOnlyDestinationsAreHiddenFromUsers(t *testing.T) {
 			t.Errorf("administrator nav missing %s", path)
 		}
 	}
+
+	// Discovery must survive an unconfigured instance. Gating the tab on StoresEnabled
+	// meant an owner with no sealing key could not reach the one page that names the
+	// variable they need to set — the gate hid its own instructions.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "nav", gin.H{
+		"Username": "admin", "IsAdmin": true, "StoresEnabled": false, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("nav as an admin with no credential key: %v", err)
+	}
+	if !strings.Contains(buf.String(), `href="/dashboard/stores"`) {
+		t.Error("Discovery must stay reachable for an administrator when ingestion is unconfigured")
+	}
+	// A player still must not see it, configured or not.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "nav", gin.H{
+		"Username": "player", "IsAdmin": false, "StoresEnabled": false, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("nav as a user with no credential key: %v", err)
+	}
+	if strings.Contains(buf.String(), `href="/dashboard/stores"`) {
+		t.Error("nav shows store connections to a non-admin")
+	}
 }

@@ -46,7 +46,12 @@ the desktop app builds from the Vite output. All met.
 
 - [x] Argon2id passwords, sign-in, sign-out, session cookie, CSRF.
 - [x] First-run setup token printed in the log and consumed by `/setup`.
-- [x] Invitations, signup gating, user list, disable and password reset.
+- [x] Invitations, signup gating, user list, disable and password reset. The routes were
+      always present; the way to them was not. Nothing linked `/dashboard/invitations`
+      outside its own page and `/signin` did not link `/signup`, so creating an account
+      meant typing a URL. The user page now carries an *Invite a user* button and says
+      plainly that accounts arrive by single-use code rather than being created there,
+      and sign-in links to sign-up.
 - [x] Session list and revocation.
 - [x] Dashboard role separation. `requireAdmin` now guards every route that changes the
       instance or reads another person's data, and the nav and home page hide those

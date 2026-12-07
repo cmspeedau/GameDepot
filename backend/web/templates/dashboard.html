@@ -34,12 +34,11 @@
         <a href="/dashboard/clients" class="font-medium text-lime-400 group-hover:text-lime-300 transition-colors">Clients</a>
         <p class="text-zinc-400 mt-1">Approve pairing codes from desktop installs.</p>
       </li>
-      {{if .StoresEnabled}}
       <li class="group rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 transition-all hover:border-zinc-700 hover:bg-zinc-900/70 hover:shadow-lg hover:shadow-black/20">
         <a href="/dashboard/stores" class="font-medium text-lime-400 group-hover:text-lime-300 transition-colors">Store accounts</a>
         <p class="text-zinc-400 mt-1">Connect game stores and ingest entitled games.</p>
+        {{if not .StoresEnabled}}<p class="text-amber-300/80 mt-1 text-xs">Needs a credential key — the page says which one.</p>{{end}}
       </li>
-      {{end}}
       {{end}}
       <li class="group rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 transition-all hover:border-zinc-700 hover:bg-zinc-900/70 hover:shadow-lg hover:shadow-black/20">
         <a href="/dashboard/library" class="font-medium text-lime-400 group-hover:text-lime-300 transition-colors">Library</a>

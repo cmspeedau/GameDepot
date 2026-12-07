@@ -48,7 +48,15 @@
 <body class="min-h-screen bg-zinc-950 text-zinc-100">
   {{template "nav" .}}
   <main class="mx-auto max-w-3xl px-6 py-8">
-    <h1 class="text-xl font-semibold mb-4">User settings</h1>
+    <div class="flex items-center justify-between mb-4">
+      <h1 class="text-xl font-semibold">User settings</h1>
+      <a href="/dashboard/invitations" class="rounded bg-lime-600 text-zinc-950 px-4 py-2 text-sm font-medium">Invite a user</a>
+    </div>
+    <p class="text-sm text-zinc-400 mb-4">
+      Accounts are not created here. An invitation issues a single-use code, valid for seven
+      days, which the new person redeems at <a href="/signup" class="text-lime-400 hover:text-lime-300">/signup</a>
+      with a password only they know.
+    </p>
     {{template "flash" .}}
     <input type="search" name="q" value="{{.Search}}" placeholder="Search users by name"
            hx-get="/dashboard/users" hx-target="#users-table" hx-swap="innerHTML"
