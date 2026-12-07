@@ -518,11 +518,18 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 	// page complete. Their names resolve where the launcher rows' do not: the catalog
 	// indexes the entitlement id, not the launcher item id.
 	ents, err := c.entitlements(ctx)
+	// Every stage of this decision now reports itself. Each theory about the missing
+	// title tonight was argued from partial evidence and three of them were wrong; these
+	// counts say which stage dropped it, in one line, without naming anything.
+	var entitled, candidates, added, droppedNull, droppedNotGame, droppedDuplicate, catalogHits int
+	var candidatesList []LibraryRecord
 	if err != nil {
 		// Worth a line rather than silence: the result is a shorter list than the
 		// account actually has, and nothing on the page would say so.
 		slog.WarnContext(ctx, "epic: entitlements unavailable, the library may be short", "err", err)
 	} else if len(ents) > 0 {
+		entitled = len(ents)
+		candidatesList = make([]LibraryRecord, 0, len(ents))
 		seen := make(map[string]bool, len(games)*2)
 		for _, g := range games {
 			seen[g.ID] = true
@@ -532,7 +539,6 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 				seen[r.Namespace+"|"+r.AppName] = true
 			}
 		}
-		candidates := make([]LibraryRecord, 0, len(ents))
 		for _, e := range ents {
 			// The entitlement's own type is not the test. Satisfactory is granted as
 			// AUDIENCE, and reward rows of that type number in the dozens on a real
@@ -544,20 +550,23 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 			if seen[e.Namespace+"/"+e.CatalogItemID] {
 				continue
 			}
-			candidates = append(candidates, LibraryRecord{
+			candidates++
+			candidatesList = append(candidatesList, LibraryRecord{
 				Namespace: e.Namespace, CatalogItemID: e.CatalogItemID,
 				AppName: e.EntitlementName, SandboxName: e.DisplayName,
 			})
 		}
-		if len(candidates) > 0 {
+		if len(candidatesList) > 0 {
 			// One bulk call per namespace. This is also where the install appName comes
 			// from for these rows, which the entitlement payload does not carry: for
 			// Satisfactory it arrives as a bare hash and the catalog answers CrabEA.
-			info, _ := c.catalogNames(ctx, candidates)
-			for _, cand := range candidates {
+			info, _ := c.catalogNames(ctx, candidatesList)
+			catalogHits = len(info)
+			for _, cand := range candidatesList {
 				item := info[cand.CatalogItemID]
 				if item.Title == "" && item.AppName == "" {
 					// A keyed entry with nothing in it is Epic's null row, not a product.
+					droppedNull++
 					continue
 				}
 				// An explicit non-game type is excluded. An absent itemType is not: the
@@ -565,16 +574,19 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 				// entitled product the moment Epic leaves it out, which is the exact
 				// failure this code exists to remove.
 				if item.ItemType != "" && !catalogGameItemTypes[item.ItemType] {
+					droppedNotGame++
 					continue // engine content, wallpapers, reward tokens
 				}
 				// The catalog's install name is the identity the launcher records share,
 				// so this is what stops a game appearing once per source.
 				name := cand.Namespace + "|" + item.AppName
 				if item.AppName != "" && seen[name] {
+					droppedDuplicate++
 					continue
 				}
 				seen[name] = true
 				seen[cand.Namespace+"/"+cand.CatalogItemID] = true
+				added++
 				games = append(games, store.Game{
 					ID: cand.Namespace + "/" + cand.CatalogItemID,
 					Title: firstNonEmpty(item.Title, strings.TrimSpace(cand.SandboxName),
@@ -583,6 +595,20 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 			}
 		}
 	}
+
+	// Counts only. These say which stage dropped a title without naming anything, which
+	// is the difference between one more theory and an answer.
+	slog.InfoContext(ctx, "epic library assembled",
+		"launcher_records", len(records),
+		"launcher_listed", len(keep),
+		"entitlements", entitled,
+		"candidates", candidates,
+		"catalog_resolved", catalogHits,
+		"added", added,
+		"dropped_null", droppedNull,
+		"dropped_not_game", droppedNotGame,
+		"dropped_duplicate", droppedDuplicate,
+		"listed", len(games))
 
 	return games, nil
 }
