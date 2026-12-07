@@ -941,6 +941,212 @@ type AssetInfo struct {
 	} `json:"elements"`
 }
 
+// installTarget is the triple Epic's assets endpoint validates: namespace, catalog item
+// id and install app name together. A wrong value in any one of them returns
+// not_entitled, which is why resolving a name is not enough on its own.
+//
+// Measured on the operator's account: the Epic library page shows Satisfactory as
+// crab/484f450430e34071b52833ac63e670d2, which is the entitlement item id, while the
+// owned-asset list holds crab/b915dfe8dcf74770841c82a4162dc954 under the install name
+// CrabEA. Sending the entitlement id in both the catalogItem and app segments produced
+// "epic: request failed (403): errors.com.epicgames.launcher.not_entitled".
+type installTarget struct {
+	Namespace     string
+	CatalogItemID string
+	AppName       string
+}
+
+// resolveInstallTarget finds the triple to ask Epic for, given the product id the library
+// page shows. Those are often different values for the same game, so the namespace is the
+// join: the asset list is filtered to it, the requested item id is matched directly inside
+// it where possible, and a catalog applicationId or customAttribute narrows the rest.
+// Neither the entitlement id nor its hash-like entitlementName is ever used as an app name.
+//
+// Every route is reported. Guessing here cost several attempts today, and an ambiguous
+// namespace is refused rather than resolved to whichever entry came first.
+func (c *Client) resolveInstallTarget(ctx context.Context, platform, namespace, catalogItemID string) (installTarget, string, error) {
+	assets, err := c.OwnedAssets(ctx, platformName(platform))
+	if err != nil {
+		slog.WarnContext(ctx, "epic: owned assets unavailable while resolving the install target",
+			"namespace", namespace, "item", catalogItemID, "err", err)
+	}
+
+	// The asset list is joined on namespace first. An entitlement's item id and the
+	// launcher's item id are different values for the same game, so the namespace is the
+	// only reliable key and the catalogItemId is narrowed within it.
+	var inNamespace []OwnedAsset
+	for _, a := range assets {
+		if a.Namespace == namespace && strings.TrimSpace(a.AppName) != "" {
+			inNamespace = append(inNamespace, a)
+		}
+	}
+
+	// 1. The requested item id is itself an asset item id. This is the whole answer for
+	// everything the launcher lists, and it needs no name hint to prove it.
+	for _, a := range inNamespace {
+		if a.CatalogItemID == catalogItemID {
+			return installTarget{namespace, catalogItemID, a.AppName}, "owned asset item id", nil
+		}
+	}
+
+	// 2. Narrow the namespace's assets by an install name Epic supplies for this item. The
+	// catalog's applicationId and customAttributes come first because they are the only
+	// place both id spaces appear together; the library record or releaseInfo name is
+	// appended because it is the other known source of the install name.
+	hints := c.catalogAppHints(ctx, namespace, catalogItemID)
+	resolvedName, resolvedSource := c.nameFromRecordOrCatalog(ctx, namespace, catalogItemID)
+	if resolvedName != catalogItemID && !containsString(hints, resolvedName) {
+		hints = append(hints, resolvedName)
+	}
+	for _, hint := range hints {
+		var matched []OwnedAsset
+		for _, a := range inNamespace {
+			if a.AppName == hint {
+				matched = append(matched, a)
+			}
+		}
+		switch len(matched) {
+		case 1:
+			source := fmt.Sprintf("catalog hint %q", hint)
+			if hint == resolvedName {
+				source = fmt.Sprintf("%s name %q", resolvedSource, hint)
+			}
+			return installTarget{namespace, matched[0].CatalogItemID, matched[0].AppName}, source, nil
+		case 0:
+			continue
+		default:
+			slog.WarnContext(ctx, "epic: install name matched several owned assets",
+				"namespace", namespace, "item", catalogItemID, "name", hint, "matches", len(matched))
+		}
+	}
+
+	// 3. The namespace is absent from the asset list, so no asset row can contradict the
+	// requested item id. Ask with the library record or releaseInfo name and that id,
+	// which is what worked for launcher-listed products before this resolver existed.
+	// resolveAppName's last resort is the requested id itself, and that must never be sent
+	// as the app name, so this is where an entitlement id stops being used as one.
+	if len(inNamespace) == 0 {
+		if resolvedName != catalogItemID {
+			return installTarget{namespace, catalogItemID, resolvedName}, resolvedSource, nil
+		}
+		slog.WarnContext(ctx, "epic: no owned asset matched the requested item",
+			"namespace", namespace, "item", catalogItemID, "assets", len(assets),
+			"asset_namespaces", sampleNamespaces(assets), "namespace_present", false)
+		return installTarget{}, "", fmt.Errorf(
+			"epic: name unresolved for %s/%s: the launcher asset list holds no asset in this namespace"+
+				" and neither the library record nor the catalog supplied an install name"+
+				" (%d assets across %d namespaces)",
+			namespace, catalogItemID, len(assets), countNamespaces(assets))
+	}
+
+	// 4. The namespace has assets but no install name links this item to one of them.
+	// Report the candidates instead of pairing the entitlement id with a name from
+	// elsewhere — that combination is exactly what Epic answers with not_entitled for a
+	// game the account demonstrably owns.
+	candidates := make([]string, 0, 8)
+	for i, a := range inNamespace {
+		if i == 8 {
+			break
+		}
+		candidates = append(candidates, fmt.Sprintf("%s=%s", a.AppName, a.CatalogItemID))
+	}
+	slog.WarnContext(ctx, "epic: no owned asset matched the requested item",
+		"namespace", namespace, "item", catalogItemID, "assets", len(assets),
+		"namespace_present", true, "candidates_for_namespace", strings.Join(candidates, " "),
+		"names_tried", strings.Join(hints, " "))
+	return installTarget{}, "", fmt.Errorf(
+		"epic: name unresolved for %s/%s: %d asset(s) share this namespace and no known install name"+
+			" matched one (candidates: %s)",
+		namespace, catalogItemID, len(inNamespace), strings.Join(candidates, " "))
+}
+
+// countNamespaces reports how many distinct namespaces an asset list covers, which is what
+// separates "the list came back empty" from "the list is full but not this namespace".
+func countNamespaces(assets []OwnedAsset) int {
+	seen := make(map[string]struct{}, len(assets))
+	for _, a := range assets {
+		seen[a.Namespace] = struct{}{}
+	}
+	return len(seen)
+}
+
+// sampleNamespaces lists the first few namespaces an asset list holds. The report is what
+// tells an unpopulated list apart from one that simply does not cover this product.
+func sampleNamespaces(assets []OwnedAsset) []string {
+	seen := make([]string, 0, 8)
+	for _, a := range assets {
+		if len(seen) == 8 {
+			break
+		}
+		if !containsString(seen, a.Namespace) {
+			seen = append(seen, a.Namespace)
+		}
+	}
+	return seen
+}
+
+// containsString is the membership test these resolvers need without pulling a map into
+// three-line loops. Order matters here, so the lists stay slices.
+func containsString(haystack []string, needle string) bool {
+	for _, s := range haystack {
+		if s == needle {
+			return true
+		}
+	}
+	return false
+}
+
+// catalogAppHints returns the values Epic ties to an install app name on a catalog item:
+// its applicationId, plus any customAttributes entry called appName or appId.
+//
+// This exists because the entitlement item id the library page carries is not the id the
+// launcher's asset list uses for the same game, and the catalog is the only response that
+// mentions both. Values here are app names and item ids, which Epic publishes in store
+// URLs; no credential is read or returned.
+func (c *Client) catalogAppHints(ctx context.Context, namespace, catalogItemID string) []string {
+	query := url.Values{}
+	query.Set("id", catalogItemID)
+	query.Set("count", "10")
+	query.Set("allow_unpublished", "true")
+	query.Set("allow_free", "true")
+	query.Set("country", "US")
+	query.Set("locale", "en-US")
+	endpoint := c.cfg.CatalogURL + "/" + url.PathEscape(namespace) + "/bulk/items?" + query.Encode()
+	body, err := c.authorizedGet(ctx, endpoint, "Epic catalog request failed")
+	if err != nil {
+		return nil
+	}
+	var parsed map[string]struct {
+		ApplicationID    string `json:"applicationId"`
+		CustomAttributes []struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		} `json:"customAttributes"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		slog.WarnContext(ctx, "epic: catalog hints did not decode",
+			"namespace", namespace, "item", catalogItemID, "err", err)
+		return nil
+	}
+	item, ok := parsed[catalogItemID]
+	if !ok {
+		return nil
+	}
+	var hints []string
+	if id := strings.TrimSpace(item.ApplicationID); id != "" {
+		hints = append(hints, id)
+	}
+	for _, attr := range item.CustomAttributes {
+		switch strings.ToLower(strings.TrimSpace(attr.Key)) {
+		case "appname", "appid":
+			if v := strings.TrimSpace(attr.Value); v != "" {
+				hints = append(hints, v)
+			}
+		}
+	}
+	return hints
+}
+
 // Asset resolves the build manifest location and chunk CDN bases for a product.
 // A 404 means the app has no build for that platform, and is reported as "not found"
 // rather than as an outage.
@@ -1051,38 +1257,27 @@ func (c *Client) assetLookup(ctx context.Context, endpoint string) (*AssetInfo, 
 	return &parsed.Elements[0], nil
 }
 
-// resolveBuild finds the asset entry for a product and reports how it was named.
+// resolveBuild finds the asset entry for a product and reports the triple it asked with.
 //
-// Reporting the name and its source in the error is what distinguishes "this product has
-// no build for windows" from "we could not name it well enough to ask", which previously
-// read identically. There is no second query shape to fall back to: the documented
-// endpoint requires all five path segments, so without an install name the question
-// cannot be asked at all, and saying so is the honest answer.
+// The triple, not just a name, is what Epic validates: a wrong value in any segment
+// returns not_entitled. Reporting the item id, the app name and where they came from is
+// what separates "this product has no build for windows" from "we asked with the
+// entitlement id where the asset id belongs", which previously read identically.
 func (c *Client) resolveBuild(ctx context.Context, platform, namespace, catalogItemID string) (
 	*AssetInfo, string, error) {
 
-	appName, source := c.resolveAppName(ctx, platform, namespace, catalogItemID)
-	asset, err := c.Asset(ctx, platform, namespace, catalogItemID, appName)
+	target, source, err := c.resolveInstallTarget(ctx, platform, namespace, catalogItemID)
 	if err != nil {
 		return nil, "", err
 	}
-	if asset != nil {
-		return asset, fmt.Sprintf("appName %q from %s", appName, source), nil
+	asked := fmt.Sprintf("app %q item %q from %s", target.AppName, target.CatalogItemID, source)
+	asset, err := c.Asset(ctx, platform, target.Namespace, target.CatalogItemID, target.AppName)
+	if err != nil {
+		return nil, asked, err
 	}
-	return nil, fmt.Sprintf("appName %q from %s", appName, source), nil
+	return asset, asked, nil
 }
 
-// resolveAppName finds the install appName that Epic's launcher assets endpoint keys on.
-//
-// Two sources are tried, in the order the account's own data supports:
-//
-//  1. the launcher library record, which carries appName directly. This is the whole
-//     answer for products the launcher lists, e.g. Subnautica resolves to Jaguar.
-//  2. the catalog service, which indexes the entitlement item id.
-//
-// Measured on the operator's account for Satisfactory, the catalog answered that id with
-// a title and no install name, so the second route is not guaranteed and is now reported
-// with the field names it did return. An entitled product the launcher does not list is
 // resolveAppName finds the install appName that Epic's launcher assets endpoint keys on.
 //
 // Three sources, in the order their coverage and cost favour:
@@ -1139,6 +1334,14 @@ func (c *Client) resolveAppName(ctx context.Context, platform, namespace, catalo
 			"namespace_present", namespaces[namespace],
 			"candidates_for_namespace", strings.Join(same, " "))
 	}
+	return c.nameFromRecordOrCatalog(ctx, namespace, catalogItemID)
+}
+
+// nameFromRecordOrCatalog is the second and third source of an install name: the launcher
+// library record, then the catalog's releaseInfo. It is separate from resolveAppName
+// because resolveInstallTarget already holds the asset list and must not fetch or report
+// it twice for one ingest.
+func (c *Client) nameFromRecordOrCatalog(ctx context.Context, namespace, catalogItemID string) (string, string) {
 	records, err := c.libraryRecords(ctx)
 	if err == nil {
 		for _, r := range records {

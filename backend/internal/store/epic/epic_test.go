@@ -1,10 +1,12 @@
 package epic
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -485,6 +487,11 @@ func TestLatestBuildUsesAsset(t *testing.T) {
 	s := &libraryStub{
 		auth:  "Bearer test-token",
 		asset: map[string]any{"elements": []any{map[string]any{"label": "v9", "buildVersion": "b9"}}},
+		// The install name has to come from somewhere, and the asset list is where Epic
+		// publishes it alongside the item id the build path is keyed on.
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
 	}
 	newLibraryStub(t, s)
 	info, err := s.client().LatestBuild(context.Background(), "ns1/item1", "macos")
@@ -504,6 +511,9 @@ func TestAcquireFetchesDecodesAndStagesEpicBuild(t *testing.T) {
 	s := &libraryStub{
 		auth:  "Bearer test-token",
 		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1", "label": "v1"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
 	}
 	newLibraryStub(t, s)
 	s.asset = map[string]any{"elements": []any{map[string]any{
@@ -559,6 +569,9 @@ func TestAcquireRefusesWhenManifestCannotBeDecoded(t *testing.T) {
 	s := &libraryStub{
 		auth:  "Bearer test-token",
 		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1", "manifestLocation": "https://cdn.example/Manifest_15"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
 	}
 	newLibraryStub(t, s)
 
@@ -583,6 +596,9 @@ func TestAcquireReportsUndecodableManifestFromServer(t *testing.T) {
 	s := &libraryStub{
 		auth:  "Bearer test-token",
 		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1", "manifestLocation": "http://placeholder/Manifest_15"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
 	}
 	newLibraryStub(t, s)
 	s.manifest = []byte("this is not an epic manifest")
@@ -746,11 +762,11 @@ func TestBuildQueryUsesTheCatalogAppName(t *testing.T) {
 	}
 }
 
-// TestBuildQueryNamesThePlaceholderWhenNothingCanResolveIt replaces the test for a retry
-// that has been removed. There is no second query shape to try: the documented endpoint
-// requires the app segment, so an unresolved name means the question cannot be asked at
-// all, and the error has to say that instead of reporting "no build".
-func TestBuildQueryNamesThePlaceholderWhenNothingCanResolveIt(t *testing.T) {
+// TestBuildQueryRefusesWhenNothingCanResolveIt is the rule that cost a 403: Epic's path
+// requires an app segment, and an id is never an install name. Asking with the item id in
+// that segment only produced not_entitled for a game the account demonstrably owns, so the
+// resolver now refuses and says so instead of reporting "no build".
+func TestBuildQueryRefusesWhenNothingCanResolveIt(t *testing.T) {
 	const item = "abcdef0123456789"
 	s := &libraryStub{
 		auth:      "Bearer test-token",
@@ -760,10 +776,10 @@ func TestBuildQueryNamesThePlaceholderWhenNothingCanResolveIt(t *testing.T) {
 
 	_, err := s.client().LatestBuild(context.Background(), "ns9/"+item, "windows")
 	if err == nil {
-		t.Fatal("a 404 must be reported")
+		t.Fatal("an unresolvable install name must be reported")
 	}
-	if msg := err.Error(); !strings.Contains(msg, `appName "`+item+`" from fallback`) {
-		t.Errorf("error should name the placeholder it used, got %q", msg)
+	if msg := err.Error(); !strings.Contains(msg, "name unresolved for ns9/"+item) {
+		t.Errorf("error should name the product it could not resolve, got %q", msg)
 	}
 	var queries []string
 	for _, c := range s.calls {
@@ -771,13 +787,10 @@ func TestBuildQueryNamesThePlaceholderWhenNothingCanResolveIt(t *testing.T) {
 			queries = append(queries, c)
 		}
 	}
-	// Exactly one attempt. Retrying with an invented shape would only add a second
-	// meaningless 404 and make the outcome harder to read.
-	if len(queries) != 1 {
-		t.Fatalf("assets queries = %d (%v), want exactly one", len(queries), queries)
-	}
-	if !strings.Contains(queries[0], "/app/"+item+"/label/Live") {
-		t.Errorf("query %q should place the placeholder in the app segment", queries[0])
+	// Nothing may be asked at all. Sending the item id in the app segment is the guess
+	// that produced a misleading not_entitled.
+	if len(queries) != 0 {
+		t.Errorf("assets queries = %v, want none: an unresolved name must not be asked about", queries)
 	}
 }
 
@@ -868,6 +881,221 @@ func TestOwnedAssetsReportTheNamespaceCandidates(t *testing.T) {
 	// caller is expected to log the candidate rather than invent a name.
 	if name, src := s.client().resolveAppName(context.Background(), "windows", "crab", "entitlement-id"); name == "CrabEA" {
 		t.Errorf("an unmatched item id resolved anyway via %s", src)
+	}
+}
+
+// TestEntitlementIdResolvesToTheAssetTriple is the Satisfactory case, built from the
+// values measured on the operator's account: the library page offers crab/484f4504…,
+// the launcher asset list holds crab/b915dfe8… as CrabEA, and Epic refused the first with
+// not_entitled. The catalog item for the entitlement id carries applicationId, which is
+// the only link between them, so following it is what makes the product ingestable.
+func TestEntitlementIdResolvesToTheAssetTriple(t *testing.T) {
+	const (
+		entitlement = "484f450430e34071b52833ac63e670d2"
+		assetItem   = "b915dfe8dcf74770841c82a4162dc954"
+	)
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab", "catalogItemId": assetItem},
+			map[string]any{"appName": "CrabTest", "namespace": "crab",
+				"catalogItemId": "ef4a63daa7d4420e91420a72050be89d"},
+		},
+		// The entitlement item's catalog entry: a title, no releaseInfo, but an
+		// applicationId that names the install app.
+		catalog: map[string]any{"crab": map[string]any{
+			entitlement: map[string]any{"title": "Satisfactory", "itemType": "DURABLE",
+				"releaseInfo": []any{}, "applicationId": "CrabEA"},
+		}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "523335.628", "label": "Live-Windows"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	target, source, err := s.client().resolveInstallTarget(context.Background(), "windows", "crab", entitlement)
+	if err != nil {
+		t.Fatalf("the applicationId hint should link the entitlement id to its asset: %v", err)
+	}
+	if target.AppName != "CrabEA" || target.CatalogItemID != assetItem {
+		t.Errorf("target = %+v, want CrabEA with item %s", target, assetItem)
+	}
+	if !strings.Contains(source, "catalog hint") {
+		t.Errorf("source = %q, want the catalog hint to be named", source)
+	}
+
+	// And the build query must be addressed with that triple, not the entitlement id.
+	if _, err := s.client().LatestBuild(context.Background(), "crab/"+entitlement, "windows"); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	var asked string
+	for _, c := range s.calls {
+		if strings.Contains(c, "/assets/v2/platform/") {
+			asked = c
+		}
+	}
+	for _, want := range []string{"/catalogItem/" + assetItem, "/app/CrabEA/", "/label/Live"} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("assets request %q missing %q", asked, want)
+		}
+	}
+	if strings.Contains(asked, entitlement) {
+		t.Errorf("assets request %q still sends the entitlement id", asked)
+	}
+}
+
+// TestAmbiguousHintIsNotGuessed covers the case the Satisfactory namespace actually has:
+// two apps in one namespace. A hint that matches exactly one is used; a hint that matches
+// several must not resolve to whichever came first.
+func TestAmbiguousHintIsNotGuessed(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "SameName", "namespace": "dup", "catalogItemId": "first"},
+			map[string]any{"appName": "SameName", "namespace": "dup", "catalogItemId": "second"},
+		},
+		catalog: map[string]any{"dup": map[string]any{
+			"ent1": map[string]any{"title": "Dup", "applicationId": "SameName"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	// The namespace has assets and no name distinguishes them, so the resolver must
+	// refuse rather than guess: reporting the candidates is what a real run needs, and
+	// pairing the requested id with either app name is the known-bad triple.
+	target, _, err := s.client().resolveInstallTarget(context.Background(), "windows", "dup", "ent1")
+	if err == nil {
+		t.Fatalf("an ambiguous namespace resolved to %+v, want a refusal", target)
+	}
+	if !strings.Contains(err.Error(), "name unresolved for dup/ent1") {
+		t.Errorf("err = %q, want it to name the namespace and item it could not resolve", err)
+	}
+	for _, want := range []string{"SameName=first", "SameName=second"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %q, want the candidates reported, missing %q", err, want)
+		}
+	}
+}
+
+// TestInstallNameIsNotMatchedAcrossNamespaces is the namespace-first rule on its own.
+// Epic reuses short app names, and the asset list covers every namespace the account has,
+// so matching a name without first narrowing to the namespace would resolve one product
+// to another namespace's item id — a triple Epic refuses.
+func TestInstallNameIsNotMatchedAcrossNamespaces(t *testing.T) {
+	const (
+		entitlement = "484f450430e34071b52833ac63e670d2"
+		assetItem   = "b915dfe8dcf74770841c82a4162dc954"
+	)
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab", "catalogItemId": assetItem},
+			// The same install name under a different namespace, which is not this game.
+			map[string]any{"appName": "CrabEA", "namespace": "elsewhere", "catalogItemId": "other"},
+		},
+		catalog: map[string]any{"crab": map[string]any{
+			entitlement: map[string]any{"title": "Satisfactory", "applicationId": "CrabEA"},
+		}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "523335.628", "label": "Live-Windows"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	target, _, err := s.client().resolveInstallTarget(context.Background(), "windows", "crab", entitlement)
+	if err != nil {
+		t.Fatalf("the namespace holds exactly one CrabEA: %v", err)
+	}
+	if target.Namespace != "crab" || target.CatalogItemID != assetItem {
+		t.Errorf("target = %+v, want crab/%s and not another namespace's asset", target, assetItem)
+	}
+}
+
+// TestNamespaceAssetsAreNarrowedByTheLibraryRecordName covers the namespace-first rule
+// when the catalog supplies no hint at all: the launcher library record carries the
+// install name, and matching it against the namespace's assets is what yields the asset's
+// item id rather than the entitlement id the library page shows.
+func TestNamespaceAssetsAreNarrowedByTheLibraryRecordName(t *testing.T) {
+	const (
+		entitlement = "484f450430e34071b52833ac63e670d2"
+		assetItem   = "b915dfe8dcf74770841c82a4162dc954"
+	)
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		// The library record for the same product, keyed on the entitlement id and
+		// carrying the install name. No catalog applicationId to link them.
+		pages: []map[string]any{{"records": []any{
+			map[string]any{"namespace": "crab", "catalogItemId": entitlement,
+				"appName": "CrabEA", "platform": []string{"Windows"}},
+		}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab", "catalogItemId": assetItem},
+			map[string]any{"appName": "CrabTest", "namespace": "crab",
+				"catalogItemId": "ef4a63daa7d4420e91420a72050be89d"},
+		},
+		catalog: map[string]any{"crab": map[string]any{
+			entitlement: map[string]any{"title": "Satisfactory", "itemType": "DURABLE"},
+		}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "523335.628", "label": "Live-Windows"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	target, source, err := s.client().resolveInstallTarget(context.Background(), "windows", "crab", entitlement)
+	if err != nil {
+		t.Fatalf("the library record's name should narrow the namespace: %v", err)
+	}
+	if target.AppName != "CrabEA" || target.CatalogItemID != assetItem {
+		t.Errorf("target = %+v, want CrabEA with the asset item id %s", target, assetItem)
+	}
+	if !strings.Contains(source, "library record") {
+		t.Errorf("source = %q, want the library record named as the source", source)
+	}
+	if target.CatalogItemID == entitlement {
+		t.Error("the entitlement id was sent as the catalog item id")
+	}
+}
+
+// TestEntitlementIdIsNeverTheAppName is the rule that produced the 403: an asset list that
+// does not cover this namespace must not fall back to asking with the entitlement id in
+// the app segment. It has to come back as "name unresolved" and say which namespaces the
+// list does hold.
+func TestEntitlementIdIsNeverTheAppName(t *testing.T) {
+	const entitlement = "484f450430e34071b52833ac63e670d2"
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "Jaguar", "namespace": "jaguar", "catalogItemId": "3257e06c"},
+		},
+		catalog: map[string]any{"crab": map[string]any{
+			entitlement: map[string]any{"title": "Satisfactory", "itemType": "DURABLE"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(prev)
+
+	_, _, err := s.client().resolveInstallTarget(context.Background(), "windows", "crab", entitlement)
+	if err == nil {
+		t.Fatal("a namespace the asset list does not hold must resolve to nothing")
+	}
+	if !strings.Contains(err.Error(), "name unresolved") {
+		t.Errorf("err = %q, want it reported as an unresolved name", err)
+	}
+	if strings.Contains(err.Error(), entitlement) && strings.Contains(err.Error(), "app") {
+		t.Errorf("err = %q, must not present the entitlement id as an app name", err)
+	}
+	// The diagnostic that decides the next change: the namespaces the list does hold.
+	if !strings.Contains(logs.String(), "jaguar") {
+		t.Errorf("log missing the namespaces the asset list holds: %s", logs.String())
 	}
 }
 
@@ -1152,10 +1380,10 @@ func TestInstallNameComesFromReleaseInfo(t *testing.T) {
 	}
 }
 
-// TestInstallNameFallsBackWhenReleaseInfoIsNameless covers the opposite result, which is
-// the state the code was in before this change: releaseInfo missing must not invent a
-// name, and the error has to admit the value it used was a fallback.
-func TestInstallNameFallsBackWhenReleaseInfoIsNameless(t *testing.T) {
+// TestInstallNameRefusesWhenReleaseInfoIsNameless covers the state that produced the 403:
+// releaseInfo missing must not invent a name, and the item id must never be placed in the
+// app segment as a stand-in for one.
+func TestInstallNameRefusesWhenReleaseInfoIsNameless(t *testing.T) {
 	const item = "484f450430e34071b52833ac63e670d2"
 	s := &libraryStub{
 		auth:  "Bearer test-token",
@@ -1172,8 +1400,13 @@ func TestInstallNameFallsBackWhenReleaseInfoIsNameless(t *testing.T) {
 		t.Fatal("a nameless item must still fail, not guess")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, `appName "`+item+`"`) || !strings.Contains(msg, "from fallback") {
-		t.Errorf("error should name the value and admit it is a fallback, got %q", msg)
+	if !strings.Contains(msg, "name unresolved for crab/"+item) {
+		t.Errorf("error should name the product it could not name, got %q", msg)
+	}
+	for _, c := range s.calls {
+		if strings.Contains(c, "/assets/v2/platform/") {
+			t.Errorf("a nameless item still asked Epic with %q; the id must not be used as an app name", c)
+		}
 	}
 }
 
