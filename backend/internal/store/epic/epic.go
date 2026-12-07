@@ -787,6 +787,18 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 		ProductName string `json:"productName"`
 		AppName     string `json:"appName"`
 		ItemType    string `json:"itemType"`
+		// ReleaseInfo carries the install app name per platform. Measured on the
+		// operator's account: a catalog item for Satisfactory has no appName field at
+		// all, and its full field list is ageGatings, applicationId, categories,
+		// creationDate, customAttributes, description, developer, developerId,
+		// endOfSupport, entitlementName, entitlementType, esrbGameRatingValue, eulaIds,
+		// id, itemType, keyImages, lastModifiedDate, namespace, releaseInfo, status,
+		// title, unsearchable. The predecessor read catalog.appName anyway and fell back
+		// to the item id, which is the bug this replaces rather than a behaviour to copy.
+		ReleaseInfo []struct {
+			AppName  string `json:"appName"`
+			Platform string `json:"platform"`
+		} `json:"releaseInfo"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		slog.WarnContext(ctx, "epic: catalog answer did not decode for this namespace",
@@ -799,7 +811,7 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 		// productName is the storefront name and wins; title is the older field.
 		out[id] = catalogName{
 			Title:    firstNonEmpty(strings.TrimSpace(item.ProductName), strings.TrimSpace(item.Title)),
-			AppName:  strings.TrimSpace(item.AppName),
+			AppName:  installName(item.AppName, item.ReleaseInfo),
 			ItemType: strings.TrimSpace(item.ItemType),
 		}
 	}
@@ -808,6 +820,25 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 			"namespace", namespace, "asked", len(ids))
 	}
 	return out, nil
+}
+
+// installName picks the launcher's app name for a catalog item: the flat field if Epic
+// sends one, otherwise the first releaseInfo entry that carries it. releaseInfo is
+// per-platform and the app name is the same across them for a normal product, so the
+// first non-empty one is the answer rather than something to choose between.
+func installName(flat string, releases []struct {
+	AppName  string `json:"appName"`
+	Platform string `json:"platform"`
+}) string {
+	if name := strings.TrimSpace(flat); name != "" {
+		return name
+	}
+	for _, r := range releases {
+		if name := strings.TrimSpace(r.AppName); name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 func (c *Client) authorizedGet(ctx context.Context, endpoint, failure string) ([]byte, error) {
@@ -936,11 +967,14 @@ func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID st
 		// appName empty. Naming the fields that did come back is the difference between
 		// knowing the projection lacks appName and guessing at it, so it is reported
 		// rather than silently falling through.
+		fields, releases, named := c.catalogItemFields(ctx, namespace, catalogItemID)
 		slog.WarnContext(ctx, "epic: catalog entry carried no install appName",
 			"namespace", namespace, "item", catalogItemID,
 			"title_present", strings.TrimSpace(names[catalogItemID].Title) != "",
 			"item_type", names[catalogItemID].ItemType,
-			"fields", c.catalogItemFields(ctx, namespace, catalogItemID))
+			"release_info_entries", releases,
+			"release_info_with_appName", named,
+			"fields", fields)
 	} else {
 		slog.WarnContext(ctx, "epic: catalog lookup failed while resolving the install name",
 			"namespace", namespace, "item", catalogItemID, "err", err)
@@ -950,33 +984,54 @@ func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID st
 	return catalogItemID, "fallback: entitlement item id"
 }
 
-// catalogItemFields returns the JSON field names Epic sent for one catalog item. Keys
-// only, never values: the point is to learn which fields the projection omits.
-func (c *Client) catalogItemFields(ctx context.Context, namespace, catalogItemID string) []string {
+// catalogItemFields returns the JSON field names Epic sent for one catalog item, plus how
+// many releaseInfo entries it carried and how many of those had an appName.
+//
+// Keys and counts only, never values. The three numbers together distinguish the cases
+// that otherwise invite guessing: releaseInfo absent entirely, present but empty, present
+// with entries that carry no appName, or present and named, in which case the read above
+// is wrong rather than the provider.
+func (c *Client) catalogItemFields(ctx context.Context, namespace, catalogItemID string) (
+	[]string, int, int) {
 	endpoint := c.cfg.CatalogURL + "/" + url.PathEscape(namespace) + "/bulk/items?id=" +
 		url.QueryEscape(catalogItemID) + "&count=10&allow_unpublished=true&allow_free=true&country=US&locale=en-US"
 	body, err := c.authorizedGet(ctx, endpoint, "Epic catalog request failed")
 	if err != nil {
-		return []string{"(request failed)"}
+		return []string{"(request failed)"}, 0, 0
 	}
 	var parsed map[string]json.RawMessage
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return []string{"(not a keyed object)"}
+		return []string{"(not a keyed object)"}, 0, 0
 	}
 	item, ok := parsed[catalogItemID]
 	if !ok {
-		return []string{"(id absent from answer)"}
+		return []string{"(id absent from answer)"}, 0, 0
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(item, &fields); err != nil {
-		return []string{"(item is not an object)"}
+		return []string{"(item is not an object)"}, 0, 0
 	}
 	keys := make([]string, 0, len(fields))
 	for k := range fields {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return keys
+
+	var releases []struct {
+		AppName string `json:"appName"`
+	}
+	if raw, ok := fields["releaseInfo"]; ok {
+		// A shape error here is itself the finding: releaseInfo is listed but is not the
+		// array assumed, so the counts stay zero while the keys still show it present.
+		_ = json.Unmarshal(raw, &releases)
+	}
+	named := 0
+	for _, r := range releases {
+		if strings.TrimSpace(r.AppName) != "" {
+			named++
+		}
+	}
+	return keys, len(releases), named
 }
 
 // Acquire resolves the build an Epic product would install, downloads and decodes its

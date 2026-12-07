@@ -965,6 +965,91 @@ func TestIsNonGameItemNormalisesSpelling(t *testing.T) {
 	}
 }
 
+// TestInstallNameComesFromReleaseInfo uses the field list measured from the operator's own
+// account for Satisfactory's catalog item, not a convenient invention: there is no appName
+// field at all, and the install name is expected inside releaseInfo. A fixture written
+// with appName present would have passed against the old code and proved nothing, which is
+// precisely how this bug survived four theories.
+func TestInstallNameComesFromReleaseInfo(t *testing.T) {
+	const item = "484f450430e34071b52833ac63e670d2"
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		// No launcher library rows: this is the entitlement-only case.
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{
+			{"entitlementName": item, "namespace": "crab", "catalogItemId": item,
+				"entitlementType": "AUDIENCE"},
+		},
+		catalog: map[string]any{"crab": map[string]any{
+			item: map[string]any{
+				"id": item, "namespace": "crab", "title": "Satisfactory",
+				"itemType": "DURABLE", "entitlementName": item,
+				"developer": "Coffee Stain Studios", "keyImages": []any{},
+				"releaseInfo": []any{
+					map[string]any{"appName": "CrabEA", "platform": "Windows"},
+				},
+			},
+		}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "523335.628", "label": "Live-Windows"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 || games[0].Title != "Satisfactory" {
+		t.Fatalf("games = %+v, want Satisfactory", games)
+	}
+
+	info, err := s.client().LatestBuild(context.Background(), "crab/"+item, "windows")
+	if err != nil {
+		t.Fatalf("the install name should resolve from releaseInfo: %v", err)
+	}
+	if info.ID != "523335.628" {
+		t.Fatalf("build = %+v", info)
+	}
+	var query string
+	for _, c := range s.calls {
+		if strings.Contains(c, "/assets/v2/platform/") {
+			query = c
+		}
+	}
+	if !strings.Contains(query, "appName=CrabEA") {
+		t.Errorf("assets query %q must carry the install name from releaseInfo", query)
+	}
+	if strings.Contains(query, "appName="+item) {
+		t.Errorf("assets query %q still sends the entitlement id as the install name", query)
+	}
+}
+
+// TestInstallNameFallsBackWhenReleaseInfoIsNameless covers the opposite result, which is
+// the state the code was in before this change: releaseInfo missing must not invent a
+// name, and the error has to admit the value it used was a fallback.
+func TestInstallNameFallsBackWhenReleaseInfoIsNameless(t *testing.T) {
+	const item = "484f450430e34071b52833ac63e670d2"
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		catalog: map[string]any{"crab": map[string]any{
+			item: map[string]any{"id": item, "title": "Satisfactory", "itemType": "DURABLE"},
+		}},
+		assetStat: http.StatusNotFound,
+	}
+	newLibraryStub(t, s)
+
+	_, err := s.client().LatestBuild(context.Background(), "crab/"+item, "windows")
+	if err == nil {
+		t.Fatal("a nameless item must still fail, not guess")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, `appName "`+item+`"`) || !strings.Contains(msg, "from fallback") {
+		t.Errorf("error should name the value and admit it is a fallback, got %q", msg)
+	}
+}
+
 // TestLibraryAcceptsPlatformAsArrayOrString pins the provider shape that broke the page.
 // Epic sends `platform` as an array on real records; a plain string field rejected the
 // whole response, so the operator saw an error instead of a library. Both forms must work,
