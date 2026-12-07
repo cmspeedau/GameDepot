@@ -862,6 +862,12 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 	query.Set("count", strconv.Itoa(len(ids)+10))
 	query.Set("allow_unpublished", "true")
 	query.Set("allow_free", "true")
+	// legendary asks for the DLC and main-game details on this call. Without them the
+	// catalog has no reason to include mainGameItem, which is the only field that tells a
+	// base game from an add-on — so a first run that reported dropped_dlc=0 was not
+	// evidence the account owns no DLC, it was evidence the question was never asked.
+	query.Set("includeDLCDetails", "true")
+	query.Set("includeMainGameDetails", "true")
 	// country and locale are what the live-verified implementation sends. They were
 	// added here under a wrong theory: the reason the catalog appeared to answer
 	// nothing was the response shape parsed below, not these parameters. They stay

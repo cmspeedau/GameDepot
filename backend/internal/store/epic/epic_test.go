@@ -1477,8 +1477,11 @@ func TestCatalogQuerySendsCountryAndLocale(t *testing.T) {
 	if query == "" {
 		t.Fatal("no catalog call was recorded")
 	}
+	// includeDLCDetails and includeMainGameDetails are what make mainGameItem appear, and
+	// mainGameItem is the only field that separates a base game from an add-on. Asking
+	// without them and then reporting dropped_dlc=0 reads as "this account owns no DLC".
 	for _, want := range []string{"country=US", "locale=en-US", "allow_unpublished=true",
-		"allow_free=true", "id=item-crab"} {
+		"allow_free=true", "id=item-crab", "includeDLCDetails=true", "includeMainGameDetails=true"} {
 		if !strings.Contains(query, want) {
 			t.Errorf("catalog query %q missing %q", query, want)
 		}
