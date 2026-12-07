@@ -896,19 +896,24 @@ func (c *Client) Asset(ctx context.Context, platform, namespace, catalogItemID, 
 
 // resolveAppName finds the install appName that Epic's launcher assets endpoint keys on.
 //
-// It comes from the account's own library record, which carries it as appName. The catalog
-// service cannot supply it: a library record's catalogItemId is the *launcher* item id, and
-// Epic's catalog indexes the *entitlement* item id instead. Those are different values for
-// the same game, measured on a real account for Subnautica:
+// Two sources are tried, in the order the account's own data supports:
 //
-//	launcher item   3257e06c28764231acd93049f3774ed6   (what /library/api/public/items gives)
-//	entitlement id  7e5369e3011744fabe5408c6af531063   (what /catalog/... indexes)
-//	install appName Jaguar                               (what /launcher/.../assets wants)
+//  1. the launcher library record, which carries appName directly. This is the whole
+//     answer for products the launcher lists, e.g. Subnautica resolves to Jaguar.
+//  2. the catalog service, which indexes the entitlement item id.
 //
-// Querying the catalog by the launcher id returns 200 with zero elements for every
-// namespace, which is why an earlier attempt to fix this by adding locale parameters did
-// nothing. Falling back to the launcher item id is what Epic answers 404 for, and 404 is
-// rendered as "no build".
+// Measured on the operator's account for Satisfactory, the catalog answered that id with
+// a title and no install name, so the second route is not guaranteed and is now reported
+// with the field names it did return. An entitled product the launcher does not list is
+// therefore the hard case: it has an id in the list and no way yet to name it.
+//
+// The three ids involved are distinct for the same game. Measured for Satisfactory:
+//
+//	entitlement id       484f450430e34071b52833ac63e670d2  (what the list now shows)
+//	launcher item id     b915dfe8dcf74770841c82a4162dc954  (what the assets API knows)
+//	install appName      CrabEA                            (what the assets query wants)
+//
+// Falling back to the id we hold is known to be wrong, which is why the error says so.
 func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID string) (string, string) {
 	records, err := c.libraryRecords(ctx)
 	if err == nil {
@@ -926,10 +931,52 @@ func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID st
 		if name := strings.TrimSpace(names[catalogItemID].AppName); name != "" {
 			return name, "catalog"
 		}
+		// The catalog answered this id with a title but no install name, which is the
+		// state a Satisfactory ingest hit: candidates=113 catalog_resolved=113 and still
+		// appName empty. Naming the fields that did come back is the difference between
+		// knowing the projection lacks appName and guessing at it, so it is reported
+		// rather than silently falling through.
+		slog.WarnContext(ctx, "epic: catalog entry carried no install appName",
+			"namespace", namespace, "item", catalogItemID,
+			"title_present", strings.TrimSpace(names[catalogItemID].Title) != "",
+			"item_type", names[catalogItemID].ItemType,
+			"fields", c.catalogItemFields(ctx, namespace, catalogItemID))
+	} else {
+		slog.WarnContext(ctx, "epic: catalog lookup failed while resolving the install name",
+			"namespace", namespace, "item", catalogItemID, "err", err)
 	}
-	// Last resort, and it is known to be the wrong value for a base game: keep it visible
-	// in the error rather than passing it off as a real answer.
-	return catalogItemID, "fallback: launcher item id"
+	// Last resort, and it is known to be the wrong value: an entitlement id is not the
+	// launcher item id the assets endpoint indexes, so this is reported as what it is.
+	return catalogItemID, "fallback: entitlement item id"
+}
+
+// catalogItemFields returns the JSON field names Epic sent for one catalog item. Keys
+// only, never values: the point is to learn which fields the projection omits.
+func (c *Client) catalogItemFields(ctx context.Context, namespace, catalogItemID string) []string {
+	endpoint := c.cfg.CatalogURL + "/" + url.PathEscape(namespace) + "/bulk/items?id=" +
+		url.QueryEscape(catalogItemID) + "&count=10&allow_unpublished=true&allow_free=true&country=US&locale=en-US"
+	body, err := c.authorizedGet(ctx, endpoint, "Epic catalog request failed")
+	if err != nil {
+		return []string{"(request failed)"}
+	}
+	var parsed map[string]json.RawMessage
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return []string{"(not a keyed object)"}
+	}
+	item, ok := parsed[catalogItemID]
+	if !ok {
+		return []string{"(id absent from answer)"}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(item, &fields); err != nil {
+		return []string{"(item is not an object)"}
+	}
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // Acquire resolves the build an Epic product would install, downloads and decodes its
