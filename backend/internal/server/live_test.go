@@ -693,7 +693,7 @@ func TestLivePlayerSurface(t *testing.T) {
 	// The player pages open for a non-admin, and each renders its own content.
 	for path, marker := range map[string]string{
 		"/dashboard/library":  "Library",
-		"/dashboard/my-saves": "My saves",
+		"/dashboard/my-saves": "Cloud saves",
 		"/dashboard/settings": "Paired devices",
 	} {
 		w := get(path)

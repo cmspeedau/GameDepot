@@ -57,13 +57,15 @@ Out of scope:
   the middleware and not in the navigation. Before this existed the nav merely hid
   those tabs while every one of them answered 200 to any signed-in user, including
   `POST /dashboard/games/:id/delete`.
-- A normal user reaches the home page, their own sessions, their library view,
-  their save slots and their account settings; each reads the caller's user id,
-  never another account's rows. Changing your own password verifies the current one
-  first and then deletes every session for the account, so an old browser cannot
-  keep a valid cookie against a rotated secret. Retiring a paired device is scoped
-  to its owner (`RevokeClientForUser`); the unscoped variant would let any account
-  unpair anyone's machine.
+- A normal user reaches the home page, their own sessions, their library view, their
+  activity history, their save slots and their account settings; each reads the caller's
+  user id, never another account's rows. The activity feed follows the same rule: playtime,
+  save versions and installs are reached through the caller's user id and their own clients,
+  and installs on a retired device are left out rather than listed. Changing your own
+  password verifies the current one first and then deletes every session for the account, so
+  an old browser cannot keep a valid cookie against a rotated secret. Retiring a paired
+  device is scoped to its owner (`RevokeClientForUser`); the unscoped variant would let any
+  account unpair anyone's machine.
 - Covers are served to sessions by `GET /dashboard/objects/:id`, the same handler
   the device API uses. Catalog art is shared by every account on the instance, so
   this is not a per-user secret; anything that *is* per-user stays behind the

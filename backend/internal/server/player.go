@@ -8,8 +8,10 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -69,6 +71,140 @@ func when(t pgtype.Timestamptz) string {
 		return ""
 	}
 	return t.Time.Format("2 Jan 2006, 15:04")
+}
+
+// ago renders a moment the way a history list reads — "12 min ago" rather than a timestamp —
+// and falls back to a date once an event is far enough back that recency stopped being the
+// point. Both are shown: the absolute time stays in When for the title attribute.
+func ago(t pgtype.Timestamptz) string {
+	if !t.Valid {
+		return ""
+	}
+	d := time.Since(t.Time)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d.Hours()))
+	case d < 30*24*time.Hour:
+		return fmt.Sprintf("%d d ago", int(d.Hours()/24))
+	default:
+		return t.Time.Format("2 Jan 2006")
+	}
+}
+
+// activityLimit caps the history feed. Each stream is read with the same limit so a single
+// huge table cannot push the other two off the page before the merge trims them.
+const activityLimit = 60
+
+type activityRow struct {
+	Kind   string // played, saved or installed — the view picks an icon and verb from this
+	Game   string
+	Detail string
+	When   string
+	Ago    string
+	At     time.Time
+}
+
+// handleActivityPage is the account's history: what it played, what it saved, and what got
+// installed on its devices, newest first.
+//
+// The three streams live in three tables with no shared ancestor, so they are read apart and
+// merged here. Playtime is keyed (user, game) and so holds only the most recent moment per
+// title — which is why this reads as "recently played" rather than a session log. The depot
+// never recorded individual sessions, and inventing that history here would be a lie.
+func (s *Server) handleActivityPage(c *gin.Context) {
+	sess := c.MustGet("session").(*auth.Session)
+	ctx := c.Request.Context()
+	userID := pgtype.UUID{Bytes: sess.UserID, Valid: true}
+
+	rows := make([]activityRow, 0, activityLimit)
+
+	pt, err := s.db.ListPlaytimeForUser(ctx, userID)
+	if err != nil {
+		c.String(http.StatusInternalServerError, "playtime lookup failed")
+		return
+	}
+	for _, p := range pt {
+		if !p.LastPlayedAt.Valid {
+			continue
+		}
+		name := ""
+		if g, err := s.db.GetGameByID(ctx, p.GameID); err == nil {
+			name = g.Name
+		}
+		rows = append(rows, activityRow{
+			Kind:   "played",
+			Game:   name,
+			Detail: humanDuration(p.Seconds) + " played",
+			When:   when(p.LastPlayedAt),
+			Ago:    ago(p.LastPlayedAt),
+			At:     p.LastPlayedAt.Time,
+		})
+	}
+
+	vs, err := s.db.ListRecentSaveVersionsForUser(ctx, userID)
+	if err != nil {
+		c.String(http.StatusInternalServerError, "save history lookup failed")
+		return
+	}
+	for _, v := range vs {
+		detail := fmt.Sprintf("%d file%s · %s · slot %d", v.FileCount, plural(v.FileCount), humanBytes(v.Size), v.SlotIndex)
+		if v.Pinned {
+			detail += " · pinned"
+		}
+		rows = append(rows, activityRow{
+			Kind:   "saved",
+			Game:   v.GameName,
+			Detail: detail,
+			When:   when(v.CreatedAt),
+			Ago:    ago(v.CreatedAt),
+			At:     v.CreatedAt.Time,
+		})
+	}
+
+	ins, err := s.db.ListRecentInstallsForUser(ctx, userID)
+	if err != nil {
+		c.String(http.StatusInternalServerError, "install history lookup failed")
+		return
+	}
+	for _, i := range ins {
+		at := i.UpdatedAt
+		verb := "updated on"
+		// The two timestamps differ only after a re-install, so an equal pair means this is
+		// the first time the device held the title.
+		if i.InstalledAt.Valid && i.UpdatedAt.Valid && i.InstalledAt.Time.Equal(i.UpdatedAt.Time) {
+			at = i.InstalledAt
+			verb = "installed on"
+		}
+		rows = append(rows, activityRow{
+			Kind:   "installed",
+			Game:   i.GameName,
+			Detail: verb + " " + i.ClientName,
+			When:   when(at),
+			Ago:    ago(at),
+			At:     at.Time,
+		})
+	}
+
+	sort.SliceStable(rows, func(a, b int) bool { return rows[a].At.After(rows[b].At) })
+	if len(rows) > activityLimit {
+		rows = rows[:activityLimit]
+	}
+
+	s.render(c, "activity.html", gin.H{
+		"Title": "Activity",
+		"Feed":  rows,
+	})
+}
+
+func plural(n int32) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 func (s *Server) handleLibraryPage(c *gin.Context) {
@@ -211,13 +347,16 @@ func (s *Server) handleLibraryPage(c *gin.Context) {
 	})
 }
 
-// saveSlotRow is one of the account's save slots, with the game name and version count
-// resolved so the template does no lookups.
+// saveSlotRow is one of the account's save slots, with the game name and version history
+// resolved so the template does no lookups. Files and Size describe the head version, which
+// is the one a restore would write back.
 type saveSlotRow struct {
 	Slot        db.SaveSlot
 	Game        string
 	VersionName string
 	Versions    int
+	Files       int32
+	Size        int64
 	Pinned      bool
 	Updated     string
 }
@@ -253,12 +392,14 @@ func (s *Server) handleMySavesPage(c *gin.Context) {
 		if sl.HeadVersionID.Valid {
 			if v, err := s.db.GetVersionByID(ctx, sl.HeadVersionID); err == nil {
 				r.VersionName = strconv.Itoa(int(v.VersionSeq))
+				r.Files = v.FileCount
+				r.Size = v.Size
 			}
 		}
 		rows = append(rows, r)
 	}
 	s.render(c, "my_saves.html", gin.H{
-		"Title": "My saves",
+		"Title": "Cloud saves",
 		"Slots": rows,
 	})
 }

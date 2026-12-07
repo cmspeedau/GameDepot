@@ -82,18 +82,7 @@ func New(cfg config.Config, pool *pgxpool.Pool) *Server {
 			return uuid.UUID(u.Bytes).String()
 		},
 		"pct": func(f float64) int { return int(f * 100) },
-		"bytes": func(n int64) string {
-			switch {
-			case n >= 1<<30:
-				return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
-			case n >= 1<<20:
-				return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
-			case n >= 1<<10:
-				return fmt.Sprintf("%.0f kB", float64(n)/(1<<10))
-			default:
-				return fmt.Sprintf("%d B", n)
-			}
-		},
+		"bytes": humanBytes,
 		"join": func(ss []string, sep string) string { return strings.Join(ss, sep) },
 		"add":  func(a, b int) int { return a + b },
 		"sub":  func(a, b int) int { return a - b },
@@ -153,10 +142,11 @@ func (s *Server) Handler() http.Handler {
 	dash := r.Group("/dashboard")
 	dash.Use(s.requireSessionMiddleware(), s.csrfProtect())
 	dash.GET("", s.handleDashboard)
-	// The player-facing surface: the library as a reader, this account's own saves, and its
-	// settings. Everything here reads the caller's user id or the shared catalog, never
-	// another account's data, and none of it edits the catalog.
+	// The player-facing surface: the library as a reader, this account's own history and
+	// saves, and its settings. Everything here reads the caller's user id or the shared
+	// catalog, never another account's data, and none of it edits the catalog.
 	dash.GET("/library", s.handleLibraryPage)
+	dash.GET("/activity", s.handleActivityPage)
 	dash.GET("/my-saves", s.handleMySavesPage)
 	dash.GET("/settings", s.handleSettingsPage)
 	dash.POST("/settings/profile", s.handleUpdateProfile)
@@ -282,6 +272,22 @@ func (s *Server) handleReady(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusOK)
+}
+
+// humanBytes formats a size the way the dashboard displays them. It backs the "bytes"
+// template function and is called directly by handlers that compose a string server-side,
+// so the two cannot drift apart.
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.0f kB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 func (s *Server) render(c *gin.Context, name string, data gin.H) {

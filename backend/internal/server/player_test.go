@@ -149,6 +149,7 @@ func TestMySavesPageRenders(t *testing.T) {
 				UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 			},
 			Game: "Timberborn", VersionName: "7", Versions: 7, Pinned: true,
+			Files: 1, Size: 3200,
 			Updated: "2026-12-07T07:55:00Z",
 		},
 		{
@@ -162,7 +163,7 @@ func TestMySavesPageRenders(t *testing.T) {
 
 	var buf bytes.Buffer
 	if err := s.templates.ExecuteTemplate(&buf, "my_saves.html", gin.H{
-		"Title": "My saves", "Slots": rows, "CSRF": "token-abc",
+		"Title": "Cloud saves", "Slots": rows, "CSRF": "token-abc",
 	}); err != nil {
 		t.Fatalf("my_saves.html: %v", err)
 	}
@@ -170,6 +171,9 @@ func TestMySavesPageRenders(t *testing.T) {
 	for _, want := range []string{
 		"Timberborn", "Desert Province", "#0", "v7", "pinned",
 		"#1", "unlabelled", "empty",
+		// Files and Size describe the head version; an empty slot renders a dash rather
+		// than a zero, which would read as "saved nothing".
+		"Files", "Size", "3 kB",
 		// The page must not imply the browser can restore a slot.
 		"read-only view",
 	} {
@@ -177,10 +181,13 @@ func TestMySavesPageRenders(t *testing.T) {
 			t.Errorf("my saves page missing %q", want)
 		}
 	}
+	if strings.Contains(out, ">0 B<") {
+		t.Error("an empty slot must not claim a zero-byte save")
+	}
 
 	buf.Reset()
 	if err := s.templates.ExecuteTemplate(&buf, "my_saves.html", gin.H{
-		"Title": "My saves", "Slots": []saveSlotRow{}, "CSRF": "t",
+		"Title": "Cloud saves", "Slots": []saveSlotRow{}, "CSRF": "t",
 	}); err != nil {
 		t.Fatalf("empty saves: %v", err)
 	}
@@ -260,5 +267,93 @@ func TestSettingsPageRenders(t *testing.T) {
 	}
 	if !strings.Contains(out, "No devices paired yet") {
 		t.Error("empty device list must say so")
+	}
+}
+
+func TestActivityFeedRenders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	now := time.Now()
+	rows := []activityRow{
+		{Kind: "played", Game: "Timberborn", Detail: "39 h 33 min played",
+			When: "7 Dec 2026, 09:14", Ago: "2 h ago", At: now.Add(-2 * time.Hour)},
+		{Kind: "saved", Game: "Barony", Detail: "4 files · 12 MB · slot 1",
+			When: "7 Dec 2026, 08:00", Ago: "3 h ago", At: now.Add(-3 * time.Hour)},
+		{Kind: "installed", Game: "Satisfactory", Detail: "installed on desktop-linux",
+			When: "6 Dec 2026, 21:41", Ago: "1 d ago", At: now.Add(-24 * time.Hour)},
+	}
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "activity.html", gin.H{
+		"Title": "Activity", "Feed": rows, "CSRF": "t",
+	}); err != nil {
+		t.Fatalf("activity.html: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Activity", "Timberborn", "39 h 33 min played",
+		"Barony", "4 files · 12 MB · slot 1",
+		"Satisfactory", "installed on desktop-linux",
+		"2 h ago", `title="7 Dec 2026, 09:14"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("activity page missing %q", want)
+		}
+	}
+	// The feed must not imply per-session history, because playtime is keyed (user, game)
+	// and the depot never recorded individual runs.
+	if !strings.Contains(out, "most recent session per title") {
+		t.Error("the feed must say playtime is per title, not per session")
+	}
+
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "activity.html", gin.H{
+		"Title": "Activity", "Feed": []activityRow{}, "CSRF": "t",
+	}); err != nil {
+		t.Fatalf("empty activity: %v", err)
+	}
+	if !strings.Contains(buf.String(), "Nothing has happened on this account yet") {
+		t.Error("an account with no history must be told how a line appears")
+	}
+}
+
+func TestAgoReadsAsRecency(t *testing.T) {
+	cases := []struct {
+		name string
+		d    time.Duration
+		want string
+	}{
+		{"under a minute", 5 * time.Second, "just now"},
+		{"minutes", 12 * time.Minute, "12 min ago"},
+		{"hours", 5 * time.Hour, "5 h ago"},
+		{"days", 3 * 24 * time.Hour, "3 d ago"},
+	}
+	for _, tc := range cases {
+		got := ago(pgtype.Timestamptz{Time: time.Now().Add(-tc.d), Valid: true})
+		if got != tc.want {
+			t.Errorf("ago(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// Past a month the recency stopped being the point, so it becomes a date.
+	old := ago(pgtype.Timestamptz{Time: time.Now().Add(-90 * 24 * time.Hour), Valid: true})
+	if strings.Contains(old, "ago") {
+		t.Errorf("a three-month-old event should read as a date, got %q", old)
+	}
+	if s := ago(pgtype.Timestamptz{}); s != "" {
+		t.Errorf("an absent timestamp should render empty, got %q", s)
+	}
+}
+
+func TestHumanBytesIsTheTemplateFunc(t *testing.T) {
+	// The FuncMap and the handlers must not drift into two byte formatters.
+	for _, tc := range []struct {
+		n    int64
+		want string
+	}{{900, "900 B"}, {3200, "3 kB"}, {12 << 20, "12 MB"}, {3 << 30, "3.0 GB"}} {
+		if got := humanBytes(tc.n); got != tc.want {
+			t.Errorf("humanBytes(%d) = %q, want %q", tc.n, got, tc.want)
+		}
 	}
 }

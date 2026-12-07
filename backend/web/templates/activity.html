@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} - GameDepot</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100">
+  {{template "nav" .}}
+  <main class="mx-auto max-w-4xl px-6 py-8">
+    <h1 class="text-xl font-semibold">Activity</h1>
+    <p class="text-sm text-zinc-400 mt-1">What this account has played, saved and installed, newest first.</p>
+    {{template "flash" .}}
+
+    {{if .Feed}}
+    <ul class="mt-5 divide-y divide-zinc-800 overflow-hidden rounded-lg border border-zinc-800">
+      {{range .Feed}}
+      <li class="flex items-center gap-3 px-4 py-3">
+        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-700 bg-zinc-900 text-zinc-400">
+          {{if eq .Kind "played"}}
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l14 8-14 8z"/></svg>
+          {{else if eq .Kind "saved"}}
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18h10a3.5 3.5 0 000-7 5 5 0 00-9.6-1.4A3.6 3.6 0 007 18z"/></svg>
+          {{else}}
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
+          {{end}}
+        </span>
+        <div class="min-w-0 flex-1">
+          <p class="truncate text-sm font-medium">{{.Game}}</p>
+          <p class="truncate text-xs text-zinc-500">{{.Detail}}</p>
+        </div>
+        <span class="shrink-0 text-xs text-zinc-400" title="{{.When}}">{{.Ago}}</span>
+      </li>
+      {{end}}
+    </ul>
+    <p class="mt-3 text-xs text-zinc-500">
+      Playtime keeps the most recent session per title, not every one — the depot records how
+      long a game has been played in total, so a title appears here once, at its last run.
+    </p>
+    {{else}}
+    <div class="mt-5 rounded-lg border border-zinc-800 bg-zinc-900/40 p-6 text-sm text-zinc-400">
+      Nothing has happened on this account yet. Playing a game on a paired device, pushing a
+      save, or installing a release each put a line here.
+    </div>
+    {{end}}
+  </main>
+</body>
+</html>
