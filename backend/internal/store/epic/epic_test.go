@@ -593,6 +593,47 @@ func TestProviderContract(t *testing.T) {
 	var _ store.Provider = (*Client)(nil)
 }
 
+// TestBuildQueryUsesTheLibraryRecordAppName is the fix. Epic's library records carry the
+// install appName (Subnautica's is "Jaguar"), and that is the only value the launcher
+// assets endpoint accepts. The catalog service cannot supply it: it indexes the
+// entitlement item id, while a library record's catalogItemId is the *launcher* item id,
+// so looking the catalog up by the id we hold answers 200 with zero elements for every
+// namespace on a real account.
+func TestBuildQueryUsesTheLibraryRecordAppName(t *testing.T) {
+	const item = "3257e06c28764231acd93049f3774ed6"
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		pages: []map[string]any{{"records": []any{
+			map[string]any{"namespace": "jaguar", "catalogItemId": item,
+				"appName": "Jaguar", "sandboxName": "Subnautica", "platform": []string{"Windows"}},
+		}}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "83031", "label": "Live-Windows"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	info, err := s.client().LatestBuild(context.Background(), "jaguar/"+item, "windows")
+	if err != nil {
+		t.Fatalf("the install name must come from the record: %v", err)
+	}
+	if info.ID != "83031" {
+		t.Fatalf("build = %+v", info)
+	}
+	var query string
+	for _, c := range s.calls {
+		if strings.Contains(c, "/assets/v2/platform/") {
+			query = c
+		}
+	}
+	if !strings.Contains(query, "appName=Jaguar") {
+		t.Errorf("assets query %q must use the record's install name", query)
+	}
+	if strings.Contains(query, "appName="+item) {
+		t.Errorf("assets query %q still sends the launcher item id as the install name", query)
+	}
+}
+
 // TestBuildQueryUsesTheCatalogAppName pins the defect that made a real Subnautica ingest
 // fail with "no build". Epic's launcher assets endpoint keys on the install appName; a
 // product id is namespace/catalogItemId and does not carry one, so the query went out with
@@ -651,8 +692,8 @@ func TestBuildQueryFallsBackToTheItemID(t *testing.T) {
 		t.Fatal("a 404 must be reported")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, `queried appName "abcdef0123456789"`) {
-		t.Errorf("error should name the appName it tried, got %q", msg)
+	if !strings.Contains(msg, `appName "abcdef0123456789" from fallback`) {
+		t.Errorf("error should name the appName it tried and say it was a fallback, got %q", msg)
 	}
 	var query string
 	for _, c := range s.calls {

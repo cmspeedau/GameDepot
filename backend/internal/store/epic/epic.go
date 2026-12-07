@@ -655,18 +655,40 @@ func (c *Client) Asset(ctx context.Context, platform, namespace, catalogItemID, 
 
 // resolveAppName finds the install appName that Epic's launcher assets endpoint keys on.
 //
-// A product id is "namespace/catalogItemId" and does not carry it. The catalog service is
-// the source that has it; the catalog item id is only the fallback, and passing it
-// unconditionally made a real Subnautica ingest fail with "no build", because Epic answers
-// that query with a 404 when appName is not the app's actual name.
-func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID string) string {
+// It comes from the account's own library record, which carries it as appName. The catalog
+// service cannot supply it: a library record's catalogItemId is the *launcher* item id, and
+// Epic's catalog indexes the *entitlement* item id instead. Those are different values for
+// the same game, measured on a real account for Subnautica:
+//
+//	launcher item   3257e06c28764231acd93049f3774ed6   (what /library/api/public/items gives)
+//	entitlement id  7e5369e3011744fabe5408c6af531063   (what /catalog/... indexes)
+//	install appName Jaguar                               (what /launcher/.../assets wants)
+//
+// Querying the catalog by the launcher id returns 200 with zero elements for every
+// namespace, which is why an earlier attempt to fix this by adding locale parameters did
+// nothing. Falling back to the launcher item id is what Epic answers 404 for, and 404 is
+// rendered as "no build".
+func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID string) (string, string) {
+	records, err := c.libraryRecords(ctx)
+	if err == nil {
+		for _, r := range records {
+			if r.Namespace == namespace && r.CatalogItemID == catalogItemID && strings.TrimSpace(r.AppName) != "" {
+				return strings.TrimSpace(r.AppName), "library record"
+			}
+		}
+	} else {
+		slog.WarnContext(ctx, "epic: library records unavailable while resolving the install name",
+			"namespace", namespace, "item", catalogItemID, "err", err)
+	}
 	names, err := c.catalogNames(ctx, []LibraryRecord{{Namespace: namespace, CatalogItemID: catalogItemID}})
 	if err == nil {
 		if name := strings.TrimSpace(names[catalogItemID].AppName); name != "" {
-			return name
+			return name, "catalog"
 		}
 	}
-	return catalogItemID
+	// Last resort, and it is known to be the wrong value for a base game: keep it visible
+	// in the error rather than passing it off as a real answer.
+	return catalogItemID, "fallback: launcher item id"
 }
 
 // Acquire resolves the build an Epic product would install, downloads and decodes its
@@ -678,18 +700,17 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 		return store.Result{}, store.Configf("an Epic product id is <namespace>/<catalogItemId>")
 	}
 	namespace, catalogItemID, _ := strings.Cut(productID, "/")
-	appName := c.resolveAppName(ctx, namespace, catalogItemID)
+	appName, source := c.resolveAppName(ctx, namespace, catalogItemID)
 	asset, err := c.Asset(ctx, platformName(opts.Platform), namespace, catalogItemID, appName)
 	if err != nil {
 		return store.Result{}, err
 	}
 	if asset == nil {
-		// The appName is named because a 404 here has two very different causes: the
-		// product has no build for that platform, or the catalog lookup did not find the
-		// install name and the query went out with the catalog item id in its place.
-		// Without the value the two are indistinguishable from the outside.
-		return store.Result{}, fmt.Errorf("epic: no build for %s on %s (queried appName %q)",
-			productID, opts.Platform, appName)
+		// The appName and where it came from are named because a 404 here has two very
+		// different causes: the product has no build for that platform, or the install
+		// name could not be resolved and a placeholder went out in its place.
+		return store.Result{}, fmt.Errorf("epic: no build for %s on %s (appName %q from %s)",
+			productID, opts.Platform, appName, source)
 	}
 	if opts.StagingDir == "" {
 		return store.Result{}, store.Configf("a staging directory is required")
@@ -971,14 +992,14 @@ func (c *Client) LatestBuild(ctx context.Context, productID, platform string) (s
 		return store.BuildInfo{}, store.Configf("an Epic product id is <namespace>/<catalogItemId>")
 	}
 	namespace, catalogItemID, _ := strings.Cut(productID, "/")
-	appName := c.resolveAppName(ctx, namespace, catalogItemID)
+	appName, source := c.resolveAppName(ctx, namespace, catalogItemID)
 	asset, err := c.Asset(ctx, platformName(platform), namespace, catalogItemID, appName)
 	if err != nil {
 		return store.BuildInfo{}, err
 	}
 	if asset == nil {
-		return store.BuildInfo{}, fmt.Errorf("epic: no build for %s (queried appName %q)",
-			productID, appName)
+		return store.BuildInfo{}, fmt.Errorf("epic: no build for %s (appName %q from %s)",
+			productID, appName, source)
 	}
 	return store.BuildInfo{ID: asset.BuildVersion, VersionName: asset.Label}, nil
 }
