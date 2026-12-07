@@ -52,6 +52,13 @@ func zlibCompress(b []byte) []byte {
 // body section is written as a size field followed by its content, which is the layout the
 // decoder walks.
 func epicManifest(m EpicManifestMeta, files []EpicManifestFile) []byte {
+	return epicManifestVersioned(m, files, 0)
+}
+
+// epicManifestVersioned writes the file-manifest-list at the given version. Version 1 adds
+// the MD5 and MIME passes and version 2 the SHA-256 pass, each a sweep over every file the
+// way Epic lays the section out.
+func epicManifestVersioned(m EpicManifestMeta, files []EpicManifestFile, fmlVersion uint8) []byte {
 	meta := &epicBuf{}
 	meta.u8(0)   // dataVersion
 	meta.u32(17) // featureLevel
@@ -77,17 +84,32 @@ func epicManifest(m EpicManifestMeta, files []EpicManifestFile) []byte {
 	cdl.i64(0)                // file size, int64: the compressed bytes to download
 
 	fml := &epicBuf{}
-	fml.u8(0) // version
+	fml.u8(fmlVersion)
 	fml.u32(uint32(len(files)))
+	// Each field is its own sweep over every file, exactly as Epic writes the chunk list.
+	// Writing one record per file here would agree with an interleaved reader and hide the
+	// provider — which is what happened, because every fixture so far held a single file,
+	// where the two layouts are indistinguishable.
 	for i := range files {
 		fml.fstr(files[i].Path)
+	}
+	for i := range files {
 		fml.fstr(files[i].Symlink)
+	}
+	for range files {
 		fml.raw(make([]byte, 20)) // sha1
+	}
+	for i := range files {
 		fml.u8(files[i].Flags)
-		fml.u32(0) // tag count
-		fml.u32(uint32(len(files[i].ChunkParts)))
-		for j := range files[i].ChunkParts {
-			part := files[i].ChunkParts[j]
+	}
+	for range files {
+		fml.u32(0) // install tag count
+	}
+	for i := range files {
+		parts := files[i].ChunkParts
+		fml.u32(uint32(len(parts)))
+		for j := range parts {
+			part := parts[j]
 			fml.u32(28) // entry size
 			guid := make([]byte, 16)
 			binary.LittleEndian.PutUint32(guid[0:4], part.Guid[0])
@@ -97,6 +119,21 @@ func epicManifest(m EpicManifestMeta, files []EpicManifestFile) []byte {
 			fml.raw(guid)
 			fml.u32(uint32(part.Offset))
 			fml.u32(uint32(part.Size))
+		}
+	}
+	if fmlVersion >= 1 {
+		// MD5 presence for every file, then the MIME strings — two passes, not one
+		// per file. Feature level 19 onward.
+		for range files {
+			fml.u32(0) // no MD5
+		}
+		for range files {
+			fml.fstr("application/octet-stream")
+		}
+	}
+	if fmlVersion >= 2 {
+		for range files {
+			fml.raw(make([]byte, 32)) // sha256
 		}
 	}
 
@@ -189,6 +226,50 @@ func TestSkipEpicChunksReadsTheSerialisationVersionTail(t *testing.T) {
 	}
 	if len(b.b)/n != 93 {
 		t.Errorf("versioned record width = %d, want 93", len(b.b)/n)
+	}
+}
+
+// TestFileManifestListTailIsReadInFieldPasses is the live failure: a real Satisfactory
+// manifest decoded through the chunk list and then died at "file 1 mime: manifest is
+// truncated". Epic writes the MD5 flags for every file, then the MIME strings for every
+// file — reading the two together per file desyncs after entry 0, so file 0 parses and
+// file 1 reads the next file's bytes as a string length.
+//
+// Three files are the minimum that distinguishes the two layouts; every earlier fixture
+// held one file, where they are identical.
+func TestFileManifestListTailIsReadInFieldPasses(t *testing.T) {
+	files := []EpicManifestFile{
+		{Path: "Game/Bin/x64/App.exe", Sha1: hexSHA1(make([]byte, 20)), Flags: epicUnixExecutable,
+			ChunkParts: []EpicManifestChunkPart{{
+				Guid: [4]uint32{1, 2, 3, 4}, Size: 1024}}},
+		{Path: "Game/Content/a.pak", Sha1: hexSHA1(make([]byte, 20)),
+			ChunkParts: []EpicManifestChunkPart{{
+				Guid: [4]uint32{5, 6, 7, 8}, Size: 2048}}},
+		{Path: "Game/Content/b.pak", Sha1: hexSHA1(make([]byte, 20)),
+			ChunkParts: []EpicManifestChunkPart{{
+				Guid: [4]uint32{9, 10, 11, 12}, Size: 4096}}},
+	}
+	for _, version := range []uint8{1, 2} {
+		blob := epicManifestVersioned(
+			EpicManifestMeta{AppName: "CrabEA", BuildVersion: "523335.628", LaunchExe: "Game/Bin/x64/App.exe"},
+			files, version)
+		parsed, err := ParseEpicBinaryManifest(blob)
+		if err != nil {
+			t.Fatalf("file list version %d: %v", version, err)
+		}
+		if len(parsed.Files) != len(files) {
+			t.Fatalf("version %d parsed %d files, want %d", version, len(parsed.Files), len(files))
+		}
+		// Every name must still line up with its own parts, not with the pass order.
+		for i, want := range files {
+			if parsed.Files[i].Path != want.Path {
+				t.Errorf("version %d file %d path = %q, want %q", version, i, parsed.Files[i].Path, want.Path)
+			}
+			if parsed.Files[i].FileSize != int64(want.ChunkParts[0].Size) {
+				t.Errorf("version %d file %d size = %d, want %d",
+					version, i, parsed.Files[i].FileSize, want.ChunkParts[0].Size)
+			}
+		}
 	}
 }
 

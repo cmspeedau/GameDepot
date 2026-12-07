@@ -604,7 +604,12 @@ func parseEpicFiles(f *epicCursor, m *EpicBinaryManifest, end int) error {
 		parts[i] = list
 		fileSizes[i] = fileSize
 	}
-	if version > 0 {
+	if version >= 1 {
+		// Two passes, not one per file: Epic writes each field of the list as its own
+		// sweep over all files, exactly like the chunk list. Reading the MD5 flag and the
+		// MIME string together per file desyncs after the first entry and reads the next
+		// file's bytes as a string length — which is how a real Satisfactory manifest
+		// failed with "file 1 mime: manifest is truncated" while file 0 decoded fine.
 		for i := uint32(0); i < count; i++ {
 			hasMD5, err := f.u32()
 			if err != nil {
@@ -615,12 +620,16 @@ func parseEpicFiles(f *epicCursor, m *EpicBinaryManifest, end int) error {
 					return fmt.Errorf("%w: file %d md5: %w", ErrManifestTruncated, i, err)
 				}
 			}
+		}
+		for i := uint32(0); i < count; i++ {
 			if _, err := f.fstring(); err != nil { // MIME type
 				return fmt.Errorf("%w: file %d mime: %w", ErrManifestTruncated, i, err)
 			}
 		}
 	}
 	if version > 1 {
+		// SHA-256 is its own pass, after MD5 and after MIME — the same sweep-per-field
+		// rule as every other field in this section.
 		for i := uint32(0); i < count; i++ {
 			if _, err := f.read(32); err != nil { // SHA-256
 				return fmt.Errorf("%w: file %d sha256: %w", ErrManifestTruncated, i, err)
