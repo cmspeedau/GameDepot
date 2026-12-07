@@ -826,3 +826,92 @@ func TestLivePlayerSurface(t *testing.T) {
 		t.Error("own device was not revoked")
 	}
 }
+
+// TestLiveLaunchArgumentsRoundTripAsAnArray pins two things no unit test can see.
+//
+// First, launches.arguments is NOT NULL, and sqlc always names the column, so a nil Go
+// slice binds as SQL NULL and the insert is rejected outright rather than taking the
+// column's DEFAULT '{}'. That is how a real GOG ingest lost its primary launch option and
+// kept only "Safe Mode".
+//
+// Second, what comes back out must serialise as [] and never as null: launchDTO has no
+// omitempty, and a null where the desktop expects a sequence fails its decode before the
+// game can be started. Whether pgx hands back nil or empty for an empty array is exactly
+// the kind of thing only the driver and a real database can answer.
+func TestLiveLaunchArgumentsRoundTripAsAnArray(t *testing.T) {
+	if os.Getenv("GAMEDEPOT_LIVE_DB") != "1" {
+		t.Skip("set GAMEDEPOT_LIVE_DB=1 and DATABASE_URL to check against a real database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	q := db.New(pool)
+
+	gameID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	versionID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	tag := uuid.NewString()[:8]
+	if _, err := q.CreateGame(ctx, db.CreateGameParams{
+		ID: gameID, Slug: "args-" + tag, Name: "Arguments Probe " + tag,
+	}); err != nil {
+		t.Fatalf("create game: %v", err)
+	}
+	defer q.DeleteGame(ctx, gameID)
+	if _, err := q.CreateGameVersion(ctx, db.CreateGameVersionParams{
+		ID: versionID, GameID: gameID, Name: "1.0", Platform: "windows",
+	}); err != nil {
+		t.Fatalf("create version: %v", err)
+	}
+
+	// The shape the ingest now writes: an empty, non-nil slice for a launch option that
+	// declares no arguments.
+	if _, err := q.CreateLaunch(ctx, db.CreateLaunchParams{
+		ID: pgtype.UUID{Bytes: uuid.New(), Valid: true}, VersionID: versionID,
+		Platform: "windows", Name: "Primary Option", Executable: "Game.exe",
+		Arguments: []string{},
+	}); err != nil {
+		t.Fatalf("an empty argument list must be insertable: %v", err)
+	}
+	// And the shape that used to arrive: nil. This must fail, or the normalisation in
+	// ingest.go is guarding a column that does not need guarding.
+	_, err = q.CreateLaunch(ctx, db.CreateLaunchParams{
+		ID: pgtype.UUID{Bytes: uuid.New(), Valid: true}, VersionID: versionID,
+		Platform: "windows", Name: "Nil Option", Executable: "Game.exe",
+		Arguments: nil,
+	})
+	if err == nil {
+		t.Error("a nil argument slice was accepted; launches.arguments is not NOT NULL as assumed")
+	}
+
+	rows, err := q.ListLaunchesForVersion(ctx, versionID)
+	if err != nil {
+		t.Fatalf("list launches: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want the one empty-argument launch", len(rows))
+	}
+	dtos := make([]launchDTO, 0, len(rows))
+	for _, l := range rows {
+		dtos = append(dtos, launchDTO{
+			ID: uuid.UUID(l.ID.Bytes).String(), Name: l.Name, Platform: l.Platform,
+			Executable: l.Executable, Arguments: l.Arguments, WorkingDir: l.WorkingDir,
+		})
+	}
+	blob, err := json.Marshal(dtos)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(blob), `"arguments":null`) {
+		t.Errorf("the empty argument list serialised as null, which the desktop cannot decode: %s", blob)
+	}
+	if !strings.Contains(string(blob), `"arguments":[]`) {
+		t.Errorf("want an empty JSON array, got %s", blob)
+	}
+}
