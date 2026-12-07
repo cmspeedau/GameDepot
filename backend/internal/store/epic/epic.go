@@ -1974,7 +1974,8 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 	}
 	parsed, err := ParseEpicBinaryManifest(manifestBytes)
 	if err != nil {
-		return store.Result{}, fmt.Errorf("epic: build %s: %w (manifest: %s)", asset.BuildVersion, err, asset.ManifestLocation)
+		return store.Result{}, fmt.Errorf("epic: build %s: %w (manifest: %s)",
+			asset.BuildVersion, err, manifestRef(asset.ManifestLocation))
 	}
 	if len(parsed.Files) == 0 {
 		return store.Result{}, fmt.Errorf("epic: build %s lists no files to install", asset.BuildVersion)
@@ -2076,6 +2077,18 @@ func (c *Client) fetchEpicManifest(ctx context.Context, asset *AssetInfo) ([]byt
 			"attempt", i+1, "mirrors", len(targets), "err", err)
 	}
 	return nil, lastErr
+}
+
+// manifestRef describes a manifest URL safely: scheme, host and path, with the query
+// dropped. Epic signs the manifest URIs it hands out — the live token sits in the query,
+// as ?f_token=… — and a signed URL in a log or an error is a credential that grants the
+// download to anyone who reads it. The host and file name still say which CDN served it.
+func manifestRef(target string) string {
+	u, err := url.Parse(target)
+	if err != nil || u.Host == "" {
+		return "(unreadable URL)"
+	}
+	return u.Scheme + "://" + u.Host + u.Path
 }
 
 // fetchOneManifest downloads the build manifest from one signed URI.

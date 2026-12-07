@@ -669,6 +669,49 @@ func TestAcquireReportsNoManifestWithTheFieldsEpicSent(t *testing.T) {
 	}
 }
 
+// TestManifestErrorDropsTheSignedQuery guards the credential rule on a field this project
+// only just started reading. Epic signs every manifest URI it hands out — the live token
+// sits in the query as ?f_token=… — so an error that interpolates the whole URL writes a
+// download-granting credential into the log and onto the task page. The host and file name
+// stay, because they say which CDN served it.
+func TestManifestErrorDropsTheSignedQuery(t *testing.T) {
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+		asset:    map[string]any{"elements": []any{map[string]any{"buildVersion": "b1"}}},
+		manifest: []byte("this is not an epic manifest"),
+	}
+	newLibraryStub(t, s)
+	s.asset = map[string]any{"elements": []any{map[string]any{
+		"buildVersion": "b1",
+		"manifests": []any{map[string]any{
+			"uri": s.server.URL + "/manifest/build.bin",
+			"queryParams": []any{
+				map[string]any{"name": "f_token", "value": "1796686831_deadbeefcafe"},
+			},
+		}},
+	}}}
+
+	_, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: t.TempDir(), Platform: "windows",
+	})
+	if err == nil {
+		t.Fatal("a body that fails the magic check must not acquire")
+	}
+	msg := err.Error()
+	for _, secret := range []string{"f_token", "1796686831_deadbeefcafe"} {
+		if strings.Contains(msg, secret) {
+			t.Errorf("error leaks the signed query (%q): %s", secret, msg)
+		}
+	}
+	// Still identifiable as a location, just not as a credential.
+	if !strings.Contains(msg, "/manifest/build.bin") {
+		t.Errorf("error %q should still name the manifest path", msg)
+	}
+}
+
 func TestAcquireFetchesDecodesAndStagesEpicBuild(t *testing.T) {
 	chunkBody := []byte("epic chunk payload")
 	s := &libraryStub{
