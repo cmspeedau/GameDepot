@@ -580,8 +580,10 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 			catalogHits = len(info)
 			for _, cand := range candidatesList {
 				item := info[cand.CatalogItemID]
-				if item.Title == "" && item.AppName == "" {
+				if item.Title == "" && item.AppName == "" && !item.Undecodable {
 					// A keyed entry with nothing in it is Epic's null row, not a product.
+					// An undecodable entry is different: the entitlement proves ownership,
+					// so it is listed under the name the entitlement carries.
 					droppedNull++
 					continue
 				}
@@ -707,6 +709,10 @@ type catalogName struct {
 	// reward token. Epic's entitlementType describes the grant, not the item, so this is
 	// the only field that tells us whether an entitlement is a game.
 	ItemType string
+	// Undecodable marks an item Epic returned that this code could not parse. It is kept
+	// so the caller can distinguish "the provider says nothing" from "the provider said
+	// something we cannot read": the second is still an owned product.
+	Undecodable bool
 }
 
 // catalogWorkers bounds how many namespaces are looked up at once. An account with 96
@@ -782,26 +788,20 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 	// time, and made every namespace look like a catalog miss: no title ever came from
 	// here, so every product fell back to its sandbox name, and no appName ever came
 	// from here, so ingests queried the assets endpoint with an item id it 404s on.
-	var parsed map[string]struct {
-		Title       string `json:"title"`
-		ProductName string `json:"productName"`
-		AppName     string `json:"appName"`
-		ItemType    string `json:"itemType"`
-		// ReleaseInfo carries the install app name per platform. Measured on the
-		// operator's account: a catalog item for Satisfactory has no appName field at
-		// all, and its full field list is ageGatings, applicationId, categories,
-		// creationDate, customAttributes, description, developer, developerId,
-		// endOfSupport, entitlementName, entitlementType, esrbGameRatingValue, eulaIds,
-		// id, itemType, keyImages, lastModifiedDate, namespace, releaseInfo, status,
-		// title, unsearchable. The predecessor read catalog.appName anyway and fell back
-		// to the item id, which is the bug this replaces rather than a behaviour to copy.
-		// ReleaseInfo is the only other place an install name could live. Only appName is
-		// read: platform arrives as a string on some items and an array on others, and
-		// declaring it as a string made two whole namespaces fail to decode, costing
-		// titles that previously resolved. Reading one field keeps that shape question
-		// irrelevant.
-		ReleaseInfo []catalogRelease `json:"releaseInfo"`
-	}
+	//
+	// Decoding the whole response in one statement was the next bug: one item whose
+	// releaseInfo platform arrived as an array failed the parse and silently took every
+	// other title in that namespace down with it. Items are decoded one at a time, so a
+	// shape this code has not seen costs that item and nothing else.
+	//
+	// Measured for Satisfactory, an item carries no appName field at all; its keys are
+	// ageGatings, applicationId, categories, creationDate, customAttributes, description,
+	// developer, developerId, endOfSupport, entitlementName, entitlementType,
+	// esrbGameRatingValue, eulaIds, id, itemType, keyImages, lastModifiedDate, namespace,
+	// releaseInfo, status, title, unsearchable. The predecessor read catalog.appName
+	// anyway and fell back to the item id, which is the bug this replaces rather than a
+	// behaviour to copy.
+	var parsed map[string]json.RawMessage
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		slog.WarnContext(ctx, "epic: catalog answer did not decode for this namespace",
 			"namespace", namespace, "err", err, "bytes", len(body),
@@ -809,13 +809,39 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 		return nil, err
 	}
 	out := make(map[string]catalogName, len(parsed))
-	for id, item := range parsed {
+	undecoded := 0
+	for id, raw := range parsed {
+		var item struct {
+			Title       string           `json:"title"`
+			ProductName string           `json:"productName"`
+			AppName     string           `json:"appName"`
+			ItemType    string           `json:"itemType"`
+			ReleaseInfo []catalogRelease `json:"releaseInfo"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			undecoded++
+			slog.WarnContext(ctx, "epic: catalog item did not decode, its title and name are unknown",
+				"namespace", namespace, "item", id, "err", err)
+			// Recorded as undecodable rather than omitted. The entitlement says the
+			// account owns this; a shape we cannot read is not evidence it does not, and
+			// dropping it here is how a game disappears from a library with no trace.
+			out[id] = catalogName{Undecodable: true}
+			continue
+		}
 		// productName is the storefront name and wins; title is the older field.
 		out[id] = catalogName{
 			Title:    firstNonEmpty(strings.TrimSpace(item.ProductName), strings.TrimSpace(item.Title)),
 			AppName:  installName(item.AppName, item.ReleaseInfo),
 			ItemType: strings.TrimSpace(item.ItemType),
 		}
+	}
+	if undecoded > 0 {
+		slog.WarnContext(ctx, "epic: catalog items skipped in this namespace",
+			"namespace", namespace, "skipped", undecoded, "asked", len(ids))
+	}
+	if len(parsed) == 0 {
+		slog.WarnContext(ctx, "epic: catalog answered with no items",
+			"namespace", namespace, "asked", len(ids))
 	}
 	if len(parsed) == 0 {
 		slog.WarnContext(ctx, "epic: catalog answered with no items",
@@ -824,22 +850,29 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 	return out, nil
 }
 
-// catalogRelease is one releaseInfo entry, reduced to the only field this project reads.
-// Epic's platform field here is a string on some items and an array on others; naming it
-// would make an unrelated shape difference break the decode of the whole namespace.
+// catalogRelease is one releaseInfo entry, reduced to the fields this project reads.
+// Epic's platform here is a string on some items and an array on others; naming it would
+// let an unrelated shape difference break the decode of the item, and with the old
+// whole-response parse it broke the whole namespace.
 type catalogRelease struct {
 	AppName string `json:"appName"`
+	// AppID is the spelling Epic uses in some release entries. Both are tried because
+	// which one appears has not been established per item type, and guessing wrong only
+	// costs the fallback.
+	AppID string `json:"appId"`
 }
 
 // installName picks the launcher's app name for a catalog item: the flat field if Epic
-// sends one, otherwise the first releaseInfo entry that carries it.
+// sends one, otherwise the first releaseInfo entry that carries it under either spelling.
 func installName(flat string, releases []catalogRelease) string {
 	if name := strings.TrimSpace(flat); name != "" {
 		return name
 	}
 	for _, r := range releases {
-		if name := strings.TrimSpace(r.AppName); name != "" {
-			return name
+		for _, candidate := range []string{r.AppName, r.AppID} {
+			if name := strings.TrimSpace(candidate); name != "" {
+				return name
+			}
 		}
 	}
 	return ""
@@ -895,9 +928,30 @@ type AssetInfo struct {
 // A 404 means the app has no build for that platform, and is reported as "not found"
 // rather than as an outage.
 func (c *Client) Asset(ctx context.Context, platform, namespace, catalogItemID, appName string) (*AssetInfo, error) {
-	endpoint := fmt.Sprintf("%s/%s?namespace=%s&catalogItemId=%s&appName=%s",
-		c.cfg.AssetsURL, url.PathEscape(firstNonEmpty(platform, "Windows")),
-		url.QueryEscape(namespace), url.QueryEscape(catalogItemID), url.QueryEscape(appName))
+	query := url.Values{}
+	query.Set("namespace", namespace)
+	query.Set("catalogItemId", catalogItemID)
+	query.Set("appName", appName)
+	return c.assetLookup(ctx, c.cfg.AssetsURL+"/"+url.PathEscape(firstNonEmpty(platform, "Windows"))+"?"+query.Encode())
+}
+
+// AssetByItem asks for the build using only the namespace and the catalog item id.
+//
+// Epic's assets endpoint is documented around the install appName, and every product the
+// launcher lists carries one. An entitled-only product does not: the catalog names it but
+// sends no install name, so the named lookup can only ever put the item id in the appName
+// slot and 404. This is the query that says whether the item id alone is enough. It is
+// tried only after the named lookup found nothing, so nothing that works today changes.
+func (c *Client) AssetByItem(ctx context.Context, platform, namespace, catalogItemID string) (*AssetInfo, error) {
+	query := url.Values{}
+	query.Set("namespace", namespace)
+	query.Set("catalogItemId", catalogItemID)
+	return c.assetLookup(ctx, c.cfg.AssetsURL+"/"+url.PathEscape(firstNonEmpty(platform, "Windows"))+"?"+query.Encode())
+}
+
+// assetLookup performs one launcher-assets request. A 404 is nil, nil: no build for that
+// platform, which is an answer rather than an outage.
+func (c *Client) assetLookup(ctx context.Context, endpoint string) (*AssetInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -927,6 +981,40 @@ func (c *Client) Asset(ctx context.Context, platform, namespace, catalogItemID, 
 		return nil, errors.New("epic: launcher assets carried no build")
 	}
 	return &parsed.Elements[0], nil
+}
+
+// resolveBuild finds the asset entry for a product, trying the queries in the order the
+// account's data supports them, and reports which one answered.
+//
+// The second attempt exists because an entitled-only product has no install name anywhere
+// Epic will give us, so the named query is guaranteed to fail for it. Reporting the
+// fallback in the error is what distinguishes "this product has no build for windows"
+// from "we could not name it well enough to ask", which previously read identically.
+func (c *Client) resolveBuild(ctx context.Context, platform, namespace, catalogItemID string) (
+	*AssetInfo, string, error) {
+
+	appName, source := c.resolveAppName(ctx, namespace, catalogItemID)
+	asset, err := c.Asset(ctx, platform, namespace, catalogItemID, appName)
+	if err != nil {
+		return nil, "", err
+	}
+	if asset != nil {
+		return asset, fmt.Sprintf("appName %q from %s", appName, source), nil
+	}
+	// Only worth trying when the name was a placeholder; a real appName that 404s means
+	// there is genuinely no build for that platform.
+	if source == "fallback: entitlement item id" {
+		byItem, err := c.AssetByItem(ctx, platform, namespace, catalogItemID)
+		if err != nil {
+			return nil, "", err
+		}
+		if byItem != nil {
+			slog.InfoContext(ctx, "epic: build resolved by item id without an install name",
+				"namespace", namespace, "item", catalogItemID)
+			return byItem, "queried by namespace and item id only (no install name available)", nil
+		}
+	}
+	return nil, fmt.Sprintf("appName %q from %s", appName, source), nil
 }
 
 // resolveAppName finds the install appName that Epic's launcher assets endpoint keys on.
@@ -1060,17 +1148,15 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 		return store.Result{}, store.Configf("an Epic product id is <namespace>/<catalogItemId>")
 	}
 	namespace, catalogItemID, _ := strings.Cut(productID, "/")
-	appName, source := c.resolveAppName(ctx, namespace, catalogItemID)
-	asset, err := c.Asset(ctx, platformName(opts.Platform), namespace, catalogItemID, appName)
+	asset, tried, err := c.resolveBuild(ctx, platformName(opts.Platform), namespace, catalogItemID)
 	if err != nil {
 		return store.Result{}, err
 	}
 	if asset == nil {
-		// The appName and where it came from are named because a 404 here has two very
-		// different causes: the product has no build for that platform, or the install
-		// name could not be resolved and a placeholder went out in its place.
-		return store.Result{}, fmt.Errorf("epic: no build for %s on %s (appName %q from %s)",
-			productID, opts.Platform, appName, source)
+		// What was asked, not just what failed: "no build" and "could not name it well
+		// enough to ask" must never read the same way again.
+		return store.Result{}, fmt.Errorf("epic: no build for %s on %s (tried: %s)",
+			productID, opts.Platform, tried)
 	}
 	if opts.StagingDir == "" {
 		return store.Result{}, store.Configf("a staging directory is required")
@@ -1352,14 +1438,12 @@ func (c *Client) LatestBuild(ctx context.Context, productID, platform string) (s
 		return store.BuildInfo{}, store.Configf("an Epic product id is <namespace>/<catalogItemId>")
 	}
 	namespace, catalogItemID, _ := strings.Cut(productID, "/")
-	appName, source := c.resolveAppName(ctx, namespace, catalogItemID)
-	asset, err := c.Asset(ctx, platformName(platform), namespace, catalogItemID, appName)
+	asset, tried, err := c.resolveBuild(ctx, platformName(platform), namespace, catalogItemID)
 	if err != nil {
 		return store.BuildInfo{}, err
 	}
 	if asset == nil {
-		return store.BuildInfo{}, fmt.Errorf("epic: no build for %s (appName %q from %s)",
-			productID, appName, source)
+		return store.BuildInfo{}, fmt.Errorf("epic: no build for %s (tried: %s)", productID, tried)
 	}
 	return store.BuildInfo{ID: asset.BuildVersion, VersionName: asset.Label}, nil
 }

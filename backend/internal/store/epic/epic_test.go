@@ -195,6 +195,8 @@ type libraryStub struct {
 	// keep exercising exactly the code path they always did.
 	entitlements []map[string]any
 	accountID    string
+	// assetNeedsNoName models an Epic that answers only when the install name is left out.
+	assetNeedsNoName bool
 }
 
 func newLibraryStub(t *testing.T, s *libraryStub) {
@@ -252,6 +254,13 @@ func newLibraryStub(t *testing.T, s *libraryStub) {
 	mux.HandleFunc("/launcher/api/public/assets/v2/platform/", func(w http.ResponseWriter, r *http.Request) {
 		s.calls = append(s.calls, r.URL.Path+"?"+r.URL.RawQuery)
 		if !s.checkAuth(w, r) {
+			return
+		}
+		// Models an Epic that keys on namespace and item id alone: the named query 404s
+		// and the item-only query answers. Without this the retry path has no positive
+		// case and only its failure is tested.
+		if s.assetNeedsNoName && r.URL.Query().Get("appName") != "" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		if s.assetStat != 0 && s.assetStat != http.StatusOK {
@@ -713,9 +722,11 @@ func TestBuildQueryUsesTheCatalogAppName(t *testing.T) {
 	}
 }
 
-// TestBuildQueryFallsBackToTheItemID keeps the documented fallback: when the catalog does
-// not answer, the item id is queried rather than nothing. It is what failed for
-// Subnautica, so it must be visible in the error rather than silent.
+// TestBuildQueryFallsBackToTheItemID pins what happens when nothing can name the product.
+// The named query still goes out with the item id in the appName slot, because that is all
+// there is; the point of the second attempt is that Epic may key on namespace and item id
+// alone, and an entitled-only product has no install name to offer. Both attempts must be
+// visible in the error, or "no build" and "could not name it" stay indistinguishable.
 func TestBuildQueryFallsBackToTheItemID(t *testing.T) {
 	const item = "abcdef0123456789"
 	s := &libraryStub{
@@ -729,21 +740,59 @@ func TestBuildQueryFallsBackToTheItemID(t *testing.T) {
 		t.Fatal("a 404 must be reported")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, `appName "abcdef0123456789" from fallback`) {
-		t.Errorf("error should name the appName it tried and say it was a fallback, got %q", msg)
+	if !strings.Contains(msg, `appName "`+item+`" from fallback`) {
+		t.Errorf("error should name the placeholder it used, got %q", msg)
 	}
-	var query string
+
+	var queries []string
 	for _, c := range s.calls {
 		if strings.Contains(c, "/assets/v2/platform/") {
-			query = c
+			queries = append(queries, c)
 		}
 	}
-	if !strings.Contains(query, "appName="+item) {
-		t.Errorf("fallback query %q should still send the item id", query)
+	if len(queries) != 2 {
+		t.Fatalf("assets queries = %d (%v), want the named attempt and the item-only retry", len(queries), queries)
+	}
+	if !strings.Contains(queries[0], "appName="+item) {
+		t.Errorf("first query %q should send the item id as the placeholder name", queries[0])
+	}
+	if strings.Contains(queries[1], "appName=") {
+		t.Errorf("retry %q must drop the appName parameter, not repeat the placeholder", queries[1])
+	}
+	if !strings.Contains(queries[1], "namespace=ns9") || !strings.Contains(queries[1], "catalogItemId="+item) {
+		t.Errorf("retry %q lost the identifiers it does have", queries[1])
 	}
 }
 
-// TestCatalogQuerySendsCountryAndLocale pins the parameter that made a game disappear.
+// TestBuildRecoveredWithoutAnInstallName is the positive case for the retry: an
+// entitled-only product that Epic will only describe by namespace and item id. Without
+// this the second query has only ever been tested failing, which would let a broken
+// retry look like a working one.
+func TestBuildRecoveredWithoutAnInstallName(t *testing.T) {
+	const item = "484f450430e34071b52833ac63e670d2"
+	s := &libraryStub{
+		auth:             "Bearer test-token",
+		assetNeedsNoName: true,
+		pages:            []map[string]any{{"records": []any{}}},
+		catalog: map[string]any{"crab": map[string]any{
+			item: map[string]any{"id": item, "title": "Satisfactory", "itemType": "DURABLE",
+				"releaseInfo": []any{}},
+		}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "523335.628", "label": "Live-Windows"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	info, err := s.client().LatestBuild(context.Background(), "crab/"+item, "windows")
+	if err != nil {
+		t.Fatalf("the item-only retry should have recovered the build: %v", err)
+	}
+	if info.ID != "523335.628" {
+		t.Fatalf("build = %+v", info)
+	}
+}
+
 // TestCatalogQuerySendsCountryAndLocale pins the parameters the live-verified client
 // sends. It is not the reason titles were missing, which was the response shape; the
 // namespace here is the measured one (crab, not the fern this test once invented).
@@ -1047,6 +1096,61 @@ func TestInstallNameFallsBackWhenReleaseInfoIsNameless(t *testing.T) {
 	msg := err.Error()
 	if !strings.Contains(msg, `appName "`+item+`"`) || !strings.Contains(msg, "from fallback") {
 		t.Errorf("error should name the value and admit it is a fallback, got %q", msg)
+	}
+}
+
+// TestOneBadItemDoesNotSinkItsNamespace is the rule the two regressions today both broke.
+// Epic varies field shapes per item, so a single item this code cannot parse must cost
+// that item alone. Decoding the whole response in one statement meant one unexpected
+// value took every title in the namespace with it, and the log made it look like the
+// catalog had no items at all.
+func TestOneBadItemDoesNotSinkItsNamespace(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{
+			{"entitlementName": "GoodOne", "namespace": "nsb", "catalogItemId": "item-good",
+				"entitlementType": "EXECUTABLE"},
+			{"entitlementName": "OtherOne", "namespace": "nsb", "catalogItemId": "item-other",
+				"entitlementType": "EXECUTABLE"},
+			{"entitlementName": "BadOne", "namespace": "nsb", "catalogItemId": "item-bad",
+				"entitlementType": "EXECUTABLE"},
+		},
+		catalog: map[string]any{"nsb": map[string]any{
+			"item-good": map[string]any{"id": "item-good", "title": "Good Game",
+				"itemType": "DURABLE", "appName": "GoodOne"},
+			"item-other": map[string]any{"id": "item-other", "title": "Other Game",
+				"itemType": "DURABLE", "appName": "OtherOne"},
+			// appName as a number: this item cannot decode, and must be the only loss.
+			"item-bad": map[string]any{"id": "item-bad", "title": "Bad Game",
+				"itemType": "DURABLE", "appName": 12345},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles := map[string]bool{}
+	for _, g := range games {
+		titles[g.Title] = true
+	}
+	for _, want := range []string{"Good Game", "Other Game"} {
+		if !titles[want] {
+			t.Errorf("%q lost: an undecodable sibling took it down. games = %+v", want, games)
+		}
+	}
+	// The bad item is still listed, under the name the entitlement carries rather than a
+	// catalog title we could not read. Ownership is known; only the description failed.
+	if len(games) != 3 {
+		t.Fatalf("games = %+v, want all three entitlements present", games)
+	}
+	if titles["BadOne"] != true {
+		t.Errorf("the undecodable item should be listed by its entitlement name, got %+v", games)
+	}
+	if titles["Bad Game"] {
+		t.Error("an item that failed to decode cannot supply a catalog title")
 	}
 }
 
