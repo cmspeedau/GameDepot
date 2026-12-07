@@ -795,10 +795,12 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 		// id, itemType, keyImages, lastModifiedDate, namespace, releaseInfo, status,
 		// title, unsearchable. The predecessor read catalog.appName anyway and fell back
 		// to the item id, which is the bug this replaces rather than a behaviour to copy.
-		ReleaseInfo []struct {
-			AppName  string `json:"appName"`
-			Platform string `json:"platform"`
-		} `json:"releaseInfo"`
+		// ReleaseInfo is the only other place an install name could live. Only appName is
+		// read: platform arrives as a string on some items and an array on others, and
+		// declaring it as a string made two whole namespaces fail to decode, costing
+		// titles that previously resolved. Reading one field keeps that shape question
+		// irrelevant.
+		ReleaseInfo []catalogRelease `json:"releaseInfo"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		slog.WarnContext(ctx, "epic: catalog answer did not decode for this namespace",
@@ -822,14 +824,16 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 	return out, nil
 }
 
+// catalogRelease is one releaseInfo entry, reduced to the only field this project reads.
+// Epic's platform field here is a string on some items and an array on others; naming it
+// would make an unrelated shape difference break the decode of the whole namespace.
+type catalogRelease struct {
+	AppName string `json:"appName"`
+}
+
 // installName picks the launcher's app name for a catalog item: the flat field if Epic
-// sends one, otherwise the first releaseInfo entry that carries it. releaseInfo is
-// per-platform and the app name is the same across them for a normal product, so the
-// first non-empty one is the answer rather than something to choose between.
-func installName(flat string, releases []struct {
-	AppName  string `json:"appName"`
-	Platform string `json:"platform"`
-}) string {
+// sends one, otherwise the first releaseInfo entry that carries it.
+func installName(flat string, releases []catalogRelease) string {
 	if name := strings.TrimSpace(flat); name != "" {
 		return name
 	}
@@ -967,13 +971,12 @@ func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID st
 		// appName empty. Naming the fields that did come back is the difference between
 		// knowing the projection lacks appName and guessing at it, so it is reported
 		// rather than silently falling through.
-		fields, releases, named := c.catalogItemFields(ctx, namespace, catalogItemID)
+		fields, releases := c.catalogItemFields(ctx, namespace, catalogItemID)
 		slog.WarnContext(ctx, "epic: catalog entry carried no install appName",
 			"namespace", namespace, "item", catalogItemID,
 			"title_present", strings.TrimSpace(names[catalogItemID].Title) != "",
 			"item_type", names[catalogItemID].ItemType,
-			"release_info_entries", releases,
-			"release_info_with_appName", named,
+			"release_info", releases,
 			"fields", fields)
 	} else {
 		slog.WarnContext(ctx, "epic: catalog lookup failed while resolving the install name",
@@ -984,32 +987,31 @@ func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID st
 	return catalogItemID, "fallback: entitlement item id"
 }
 
-// catalogItemFields returns the JSON field names Epic sent for one catalog item, plus how
-// many releaseInfo entries it carried and how many of those had an appName.
+// catalogItemFields returns the JSON field names Epic sent for one catalog item, plus a
+// description of what its releaseInfo actually is.
 //
-// Keys and counts only, never values. The three numbers together distinguish the cases
-// that otherwise invite guessing: releaseInfo absent entirely, present but empty, present
-// with entries that carry no appName, or present and named, in which case the read above
-// is wrong rather than the provider.
+// Names and shapes only, never values. Together these distinguish the cases that otherwise
+// invite guessing: releaseInfo absent, an empty array, an object rather than an array, or
+// an array whose entries have no appName field.
 func (c *Client) catalogItemFields(ctx context.Context, namespace, catalogItemID string) (
-	[]string, int, int) {
+	[]string, string) {
 	endpoint := c.cfg.CatalogURL + "/" + url.PathEscape(namespace) + "/bulk/items?id=" +
 		url.QueryEscape(catalogItemID) + "&count=10&allow_unpublished=true&allow_free=true&country=US&locale=en-US"
 	body, err := c.authorizedGet(ctx, endpoint, "Epic catalog request failed")
 	if err != nil {
-		return []string{"(request failed)"}, 0, 0
+		return []string{"(request failed)"}, "(unreachable)"
 	}
 	var parsed map[string]json.RawMessage
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return []string{"(not a keyed object)"}, 0, 0
+		return []string{"(not a keyed object)"}, "(unavailable)"
 	}
 	item, ok := parsed[catalogItemID]
 	if !ok {
-		return []string{"(id absent from answer)"}, 0, 0
+		return []string{"(id absent from answer)"}, "(unavailable)"
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(item, &fields); err != nil {
-		return []string{"(item is not an object)"}, 0, 0
+		return []string{"(item is not an object)"}, "(unavailable)"
 	}
 	keys := make([]string, 0, len(fields))
 	for k := range fields {
@@ -1017,21 +1019,36 @@ func (c *Client) catalogItemFields(ctx context.Context, namespace, catalogItemID
 	}
 	sort.Strings(keys)
 
-	var releases []struct {
-		AppName string `json:"appName"`
-	}
+	// releaseInfo is reported as a description of its shape rather than a count, because
+	// "0 entries" was ambiguous between an empty array, an object, and an array whose
+	// elements carry no appName. Only the element keys are named, never their values.
+	releases := "(absent)"
 	if raw, ok := fields["releaseInfo"]; ok {
-		// A shape error here is itself the finding: releaseInfo is listed but is not the
-		// array assumed, so the counts stay zero while the keys still show it present.
-		_ = json.Unmarshal(raw, &releases)
+		releases = describeReleases(raw)
 	}
-	named := 0
-	for _, r := range releases {
-		if strings.TrimSpace(r.AppName) != "" {
-			named++
-		}
+	return keys, releases
+}
+
+// describeReleases reports what Epic put in releaseInfo: an empty array, an object, or an
+// array of N entries and the field names they carry. Field names only.
+func describeReleases(raw json.RawMessage) string {
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return fmt.Sprintf("not an array (%s)", store.ResponseShape(raw))
 	}
-	return keys, len(releases), named
+	if len(arr) == 0 {
+		return "empty array"
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(arr[0], &fields); err != nil {
+		return fmt.Sprintf("array of %d, first entry not an object", len(arr))
+	}
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return fmt.Sprintf("array of %d, entry fields %s", len(arr), strings.Join(keys, ","))
 }
 
 // Acquire resolves the build an Epic product would install, downloads and decodes its

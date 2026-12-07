@@ -1122,3 +1122,84 @@ func TestLibraryDecodeFailureNamesTheField(t *testing.T) {
 		t.Errorf("the error repeated the response body: %q", msg)
 	}
 }
+
+// TestArrayPlatformInReleaseInfoDoesNotSinkTheNamespace guards the regression this file's
+// own author introduced: reading releaseInfo with platform declared as a string made two
+// whole namespaces fail to decode on a live account, because Epic sends that field as an
+// array on some items. The same shape difference already broke LibraryRecord.platform.
+//
+// A namespace whose answer cannot be parsed loses every title in it, so the correct
+// behaviour is to ignore a field this project does not read rather than declare it.
+func TestArrayPlatformInReleaseInfoDoesNotSinkTheNamespace(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{
+			{"entitlementName": "ArrayedItem", "namespace": "nsa", "catalogItemId": "item-array",
+				"entitlementType": "EXECUTABLE"},
+			{"entitlementName": "StringedItem", "namespace": "nsa", "catalogItemId": "item-string",
+				"entitlementType": "EXECUTABLE"},
+		},
+		catalog: map[string]any{"nsa": map[string]any{
+			// platform as an array, the shape that broke the decode.
+			"item-array": map[string]any{
+				"id": "item-array", "title": "Arrayed Game", "itemType": "DURABLE",
+				"releaseInfo": []any{
+					map[string]any{"appName": "ArrayedItem", "platform": []string{"Windows", "Mac"}},
+				},
+			},
+			// platform as a string, the other shape.
+			"item-string": map[string]any{
+				"id": "item-string", "title": "Stringed Game", "itemType": "DURABLE",
+				"releaseInfo": []any{
+					map[string]any{"appName": "StringedItem", "platform": "Windows"},
+				},
+			},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles := map[string]bool{}
+	for _, g := range games {
+		titles[g.Title] = true
+	}
+	// Both must survive in one namespace. Losing the second because the first has an
+	// unusual field shape is the bug.
+	for _, want := range []string{"Arrayed Game", "Stringed Game"} {
+		if !titles[want] {
+			t.Errorf("%q missing from %+v", want, games)
+		}
+	}
+
+	// And the array-shaped item still yields its install name.
+	name, source := s.client().resolveAppName(context.Background(), "nsa", "item-array")
+	if name != "ArrayedItem" {
+		t.Errorf("resolveAppName = %q (%s), want ArrayedItem from releaseInfo", name, source)
+	}
+}
+
+func TestDescribeReleasesCoversTheShapesSeen(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		want string
+	}{
+		{"empty array", `[]`, "empty array"},
+		{"object not array", `{"appName":"X"}`, "not an array (JSON)"},
+		{"named entries", `[{"appName":"X","platform":"Windows"}]`,
+			"array of 1, entry fields appName,platform"},
+		{"array platform", `[{"appName":"X","platform":["Windows"]}]`,
+			"array of 1, entry fields appName,platform"},
+		{"no appName", `[{"platform":"Windows"}]`, "array of 1, entry fields platform"},
+	}
+	for _, tc := range cases {
+		got := describeReleases(json.RawMessage(tc.json))
+		if got != tc.want {
+			t.Errorf("describeReleases(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
