@@ -979,6 +979,111 @@ func TestAmbiguousHintIsNotGuessed(t *testing.T) {
 	}
 }
 
+// TestEntitlementLinksToItsAssetByTitle is the Satisfactory case as the live account
+// actually presents it. The entitlement row carries no install name and the launcher asset
+// row carries no title, and the catalog item for the entitlement id has no usable appName:
+// the only field measured on both sides of the join is the title, and crab's two apps
+// differ precisely there ("Satisfactory" against "Satisfactory Experimental").
+func TestEntitlementLinksToItsAssetByTitle(t *testing.T) {
+	const (
+		entitlement = "484f450430e34071b52833ac63e670d2"
+		assetItem   = "b915dfe8dcf74770841c82a4162dc954"
+		testItem    = "ef4a63daa7d4420e91420a72050be89d"
+	)
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab", "catalogItemId": assetItem},
+			map[string]any{"appName": "CrabTest", "namespace": "crab", "catalogItemId": testItem},
+		},
+		// The measured catalog: titles only. applicationId is present as a field but is
+		// not an install name, and releaseInfo is an empty array, so nothing here names
+		// the app directly.
+		catalog: map[string]any{"crab": map[string]any{
+			entitlement: map[string]any{"id": entitlement, "title": "Satisfactory",
+				"itemType": "DURABLE", "releaseInfo": []any{}, "applicationId": assetItem},
+			assetItem: map[string]any{"id": assetItem, "title": "Satisfactory",
+				"itemType": "DURABLE", "releaseInfo": []any{}},
+			testItem: map[string]any{"id": testItem, "title": "Satisfactory Experimental",
+				"itemType": "DURABLE", "releaseInfo": []any{}},
+		}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "523335.628", "label": "Live-Windows"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	target, source, err := s.client().resolveInstallTarget(context.Background(), "windows", "crab", entitlement)
+	if err != nil {
+		t.Fatalf("the shared title should link the entitlement to CrabEA: %v", err)
+	}
+	if target.Namespace != "crab" || target.CatalogItemID != assetItem || target.AppName != "CrabEA" {
+		t.Errorf("target = %+v, want crab/%s as CrabEA", target, assetItem)
+	}
+	if !strings.Contains(source, "catalog title") {
+		t.Errorf("source = %q, want the title join named", source)
+	}
+	// The experimental branch must not be reachable from the base game's entitlement.
+	if target.CatalogItemID == testItem || target.AppName == "CrabTest" {
+		t.Errorf("target = %+v, want the release build rather than the experimental one", target)
+	}
+
+	if _, err := s.client().LatestBuild(context.Background(), "crab/"+entitlement, "windows"); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	var asked string
+	for _, c := range s.calls {
+		if strings.Contains(c, "/assets/v2/platform/") {
+			asked = c
+		}
+	}
+	for _, want := range []string{"/catalogItem/" + assetItem, "/app/CrabEA/", "/label/Live"} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("assets request %q missing %q", asked, want)
+		}
+	}
+	if strings.Contains(asked, entitlement) {
+		t.Errorf("assets request %q still sends the entitlement id", asked)
+	}
+}
+
+// TestTitleJoinRefusesWhenNoCandidateSharesIt keeps the title route from becoming the
+// guess the name route was refused for: an entitlement whose title matches nothing in the
+// namespace stays unresolved, and the report has to show the titles the candidates carry.
+func TestTitleJoinRefusesWhenNoCandidateSharesIt(t *testing.T) {
+	const entitlement = "484f450430e34071b52833ac63e670d2"
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab", "catalogItemId": "aaa"},
+			map[string]any{"appName": "CrabTest", "namespace": "crab", "catalogItemId": "bbb"},
+		},
+		catalog: map[string]any{"crab": map[string]any{
+			entitlement: map[string]any{"id": entitlement, "title": "Satisfactory Dedicated Server"},
+			"aaa":       map[string]any{"id": "aaa", "title": "Satisfactory"},
+			"bbb":       map[string]any{"id": "bbb", "title": "Satisfactory Experimental"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(prev)
+
+	_, _, err := s.client().resolveInstallTarget(context.Background(), "windows", "crab", entitlement)
+	if err == nil {
+		t.Fatal("an entitlement title no asset shares must stay unresolved")
+	}
+	for _, want := range []string{"Satisfactory Dedicated Server", `CrabEA=\"Satisfactory\"`, `CrabTest=\"Satisfactory Experimental\"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log missing %q, want the candidate titles reported:\n%s", want, logs.String())
+		}
+	}
+}
+
 // TestInstallNameIsNotMatchedAcrossNamespaces is the namespace-first rule on its own.
 // Epic reuses short app names, and the asset list covers every namespace the account has,
 // so matching a name without first narrowing to the namespace would resolve one product

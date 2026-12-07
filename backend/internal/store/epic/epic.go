@@ -959,8 +959,10 @@ type installTarget struct {
 // resolveInstallTarget finds the triple to ask Epic for, given the product id the library
 // page shows. Those are often different values for the same game, so the namespace is the
 // join: the asset list is filtered to it, the requested item id is matched directly inside
-// it where possible, and a catalog applicationId or customAttribute narrows the rest.
-// Neither the entitlement id nor its hash-like entitlementName is ever used as an app name.
+// it where possible, and the remaining candidates are narrowed by an install name the
+// catalog or library record supplies, then by the catalog title they share with the
+// requested item. Neither the entitlement id nor its hash-like entitlementName is ever used
+// as an app name.
 //
 // Every route is reported. Guessing here cost several attempts today, and an ambiguous
 // namespace is refused rather than resolved to whichever entry came first.
@@ -1039,10 +1041,19 @@ func (c *Client) resolveInstallTarget(ctx context.Context, platform, namespace, 
 			namespace, catalogItemID, len(assets), countNamespaces(assets))
 	}
 
-	// 4. The namespace has assets but no install name links this item to one of them.
-	// Report the candidates instead of pairing the entitlement id with a name from
-	// elsewhere — that combination is exactly what Epic answers with not_entitled for a
-	// game the account demonstrably owns.
+	// 4. The namespace holds several assets and no install name links this item to one of
+	// them, so compare titles instead. This is the only join measured on both sides: the
+	// entitlement row carries namespace and an item id and nothing else that names the
+	// game, and the launcher asset row carries namespace, an item id and an app name.
+	// The catalog is the one service that answers for both id spaces, so asking it for
+	// every candidate's title is what separates Satisfactory from its experimental branch.
+	if target, source, ok := c.linkAssetByTitle(ctx, namespace, catalogItemID, inNamespace); ok {
+		return target, source, nil
+	}
+
+	// 5. Nothing links. Report the candidates instead of pairing the entitlement id with a
+	// name from elsewhere — that combination is exactly what Epic answers with
+	// not_entitled for a game the account demonstrably owns.
 	candidates := make([]string, 0, 8)
 	for i, a := range inNamespace {
 		if i == 8 {
@@ -1058,6 +1069,71 @@ func (c *Client) resolveInstallTarget(ctx context.Context, platform, namespace, 
 		"epic: name unresolved for %s/%s: %d asset(s) share this namespace and no known install name"+
 			" matched one (candidates: %s)",
 		namespace, catalogItemID, len(inNamespace), strings.Join(candidates, " "))
+}
+
+// linkAssetByTitle matches the requested item's catalog title against the titles of the
+// namespace's launcher items and returns the single asset whose title is the same.
+//
+// Measured on the operator's account: namespace crab holds CrabEA ("Satisfactory") and
+// CrabTest ("Satisfactory Experimental"), and the entitlement row for 484f4504… carries
+// accountId, catalogItemId, entitlementName (equal to the item id), entitlementType
+// AUDIENCE, namespace and dates — no field that names either app. The launcher asset row
+// carries app_name, asset_id, build_version, catalog_item_id, label_name, namespace and no
+// title. The catalog answers for both id spaces, so its title is the only value present on
+// each side of the join.
+//
+// A title that matches nothing, or matches more than one asset, is reported and not guessed.
+func (c *Client) linkAssetByTitle(ctx context.Context, namespace, catalogItemID string,
+	candidates []OwnedAsset) (installTarget, string, bool) {
+	if len(candidates) == 0 {
+		return installTarget{}, "", false
+	}
+	ids := make([]string, 0, len(candidates)+1)
+	ids = append(ids, catalogItemID)
+	for _, a := range candidates {
+		ids = append(ids, a.CatalogItemID)
+	}
+	names, err := c.catalogNamespace(ctx, namespace, ids)
+	if err != nil {
+		return installTarget{}, "", false // catalogNamespace reported the cause
+	}
+	want := normalizeTitle(names[catalogItemID].Title)
+	if want == "" {
+		slog.WarnContext(ctx, "epic: the requested item carries no catalog title to link on",
+			"namespace", namespace, "item", catalogItemID, "candidates", len(candidates))
+		return installTarget{}, "", false
+	}
+	var matched []OwnedAsset
+	seen := make([]string, 0, len(candidates))
+	for _, a := range candidates {
+		title := names[a.CatalogItemID].Title
+		seen = append(seen, fmt.Sprintf("%s=%q", a.AppName, title))
+		if normalizeTitle(title) == want {
+			matched = append(matched, a)
+		}
+	}
+	switch len(matched) {
+	case 1:
+		return installTarget{namespace, matched[0].CatalogItemID, matched[0].AppName},
+			fmt.Sprintf("catalog title %q", names[catalogItemID].Title), true
+	case 0:
+		slog.WarnContext(ctx, "epic: no launcher item in the namespace carries the entitlement's title",
+			"namespace", namespace, "item", catalogItemID,
+			"title", names[catalogItemID].Title, "candidate_titles", strings.Join(seen, " "))
+	default:
+		slog.WarnContext(ctx, "epic: the entitlement title matches several launcher items",
+			"namespace", namespace, "item", catalogItemID,
+			"title", names[catalogItemID].Title, "matches", len(matched),
+			"candidate_titles", strings.Join(seen, " "))
+	}
+	return installTarget{}, "", false
+}
+
+// normalizeTitle makes Epic's two spellings of one title comparable. Case and interior
+// whitespace are not guaranteed to agree between the entitlement item and the launcher
+// item of the same game, and a title is only usable as a join key once they are.
+func normalizeTitle(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
 }
 
 // countNamespaces reports how many distinct namespaces an asset list covers, which is what
