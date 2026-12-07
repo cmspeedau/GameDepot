@@ -228,7 +228,10 @@ func (c *Client) postToken(ctx context.Context, form url.Values, label string) (
 	}
 	var tokens Tokens
 	if err := json.Unmarshal(body, &tokens); err != nil {
-		return Tokens{}, errors.New("epic: token response was not readable")
+		// The body is never quoted: it holds access and refresh tokens whenever Epic
+		// answered at all, and this error reaches both the server log and the dashboard.
+		return Tokens{}, fmt.Errorf("epic: token response was not readable: %w (%d bytes, %s)",
+			err, len(body), store.ResponseShape(body))
 	}
 	if tokens.AccessToken == "" {
 		return Tokens{}, errors.New("epic: token response carried no access token")
@@ -443,7 +446,12 @@ func (c *Client) libraryRecords(ctx context.Context) ([]LibraryRecord, error) {
 			} `json:"responseMetadata"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
-			return nil, errors.New("epic: library returned an unexpected response")
+			// Key names only, never values: this response is preceded by a token
+			// exchange and the same rule that keeps a GOG signed URL out of the log
+			// keeps an Epic session out of it. Naming the field that broke and the
+			// top-level keys is what distinguishes a wrong type from a wrong endpoint.
+			return nil, fmt.Errorf("epic: library returned an unexpected response: %w (%d bytes, %s, keys: %s)",
+				err, len(body), store.ResponseShape(body), jsonKeys(body))
 		}
 		out = append(out, parsed.Records...)
 		cursor = parsed.ResponseMetadata.NextCursor
@@ -452,6 +460,25 @@ func (c *Client) libraryRecords(ctx context.Context) ([]LibraryRecord, error) {
 		}
 	}
 	return out, nil
+}
+
+// jsonKeys lists the top-level keys of a JSON object, sorted, names only. A provider
+// response is never echoed into an error: the bodies that fail to decode are the ones
+// carrying credentials, and this one sits behind a token exchange.
+func jsonKeys(body []byte) string {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		return "not a JSON object"
+	}
+	if len(m) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ",")
 }
 
 type catalogName struct {

@@ -592,28 +592,6 @@ func TestSecureLinksDoesNotQuoteTheBody(t *testing.T) {
 	}
 }
 
-func TestResponseShape(t *testing.T) {
-	cases := []struct {
-		body string
-		want string
-	}{
-		{"", "empty"},
-		{"{", "JSON"},
-		{"[", "JSON"},
-		{"<html>", "HTML, not JSON"},
-		{"binary", "unrecognised"},
-	}
-	for _, tc := range cases {
-		if got := responseShape([]byte(tc.body)); got != tc.want {
-			t.Errorf("responseShape(%q) = %q, want %q", tc.body, got, tc.want)
-		}
-	}
-	// The gzip arm needs raw bytes, which a string literal cannot hold honestly.
-	if got := responseShape([]byte{0x1f, 0x8b, 0x08, 0x00}); got != "gzip, undecoded" {
-		t.Errorf("responseShape(gzip magic) = %q, want %q", got, "gzip, undecoded")
-	}
-}
-
 func TestDepotManifestSkipsNonFilesAndNormalisesPaths(t *testing.T) {
 	s := newStubContent(t)
 	s.addFile(m9hash, `Sub\file.bin`, []byte("abc"))

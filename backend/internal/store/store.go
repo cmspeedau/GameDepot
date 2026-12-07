@@ -14,6 +14,28 @@ import (
 	"fmt"
 )
 
+// ResponseShape names what a provider response body looks like without quoting any of
+// it, so a decode failure can report its cause and its class.
+//
+// Adapters must never put a body into an error, because the bodies that fail to decode
+// are exactly the ones carrying credentials: an Epic token response holds access and
+// refresh tokens, and a GOG secure-link response is a list of signed download URLs.
+// Both would land in the server log and in the dashboard task page.
+func ResponseShape(body []byte) string {
+	switch {
+	case len(body) == 0:
+		return "empty"
+	case len(body) > 1 && body[0] == 0x1f && body[1] == 0x8b:
+		return "gzip, undecoded"
+	case body[0] == '<':
+		return "HTML, not JSON"
+	case body[0] == '{' || body[0] == '[':
+		return "JSON"
+	default:
+		return "unrecognised"
+	}
+}
+
 // ErrReauth means the provider rejected the stored credential. It is not retryable:
 // the connection is marked and an admin signs in again.
 var ErrReauth = errors.New("store: the provider rejected the credential, sign in again")

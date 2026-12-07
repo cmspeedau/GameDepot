@@ -590,3 +590,44 @@ func TestProviderContract(t *testing.T) {
 	}
 	var _ store.Provider = (*Client)(nil)
 }
+
+// TestLibraryDecodeFailureNamesTheField is the difference between an operator seeing
+// "unexpected response" and seeing which field broke. It also proves the message carries
+// key names only: this endpoint's payload sits behind a session, so a quoted body would
+// put a credential in the server log and on the dashboard task page.
+func TestLibraryDecodeFailureNamesTheField(t *testing.T) {
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		pages: []map[string]any{
+			{
+				"records": []any{
+					// platform as an array: a plausible provider shape, and one a
+					// string field rejects outright.
+					map[string]any{"namespace": "ns1", "catalogItemId": "i1", "platform": []string{"Windows"}},
+				},
+				"responseMetadata": map[string]any{"nextCursor": ""},
+				"secret":           "super-secret-session-value",
+			},
+		},
+	}
+	newLibraryStub(t, s)
+
+	if _, err := s.client().Library(context.Background()); err != nil {
+		msg := err.Error()
+		for _, want := range []string{"library returned an unexpected response", "platform", "JSON", "bytes"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("error %q does not mention %q", msg, want)
+			}
+		}
+		if strings.Contains(msg, "super-secret-session-value") {
+			t.Errorf("the error repeated the response body: %q", msg)
+		}
+		// Key names are allowed; they are what distinguishes a wrong type from a wrong
+		// endpoint.
+		if !strings.Contains(msg, "records") {
+			t.Errorf("error should name the top-level keys, got %q", msg)
+		}
+		return
+	}
+	t.Error("a non-string platform field must not decode silently")
+}
