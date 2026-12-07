@@ -4,6 +4,7 @@
 //!   GAMEDEPOT_TEST_URL=http://localhost:4000 \
 //!   GAMEDEPOT_TEST_TOKEN=<bearer token> \
 //!   GAMEDEPOT_TEST_VERSION_ID=<version uuid> \
+//!   GAMEDEPOT_TEST_GAME_ID=<game uuid> \
 //!   cargo test --test live_roundtrip -- --ignored --nocapture
 
 use app_lib::api::{HttpApiClient, ApiClient};
@@ -22,6 +23,9 @@ async fn live_roundtrip() {
     let url = std::env::var("GAMEDEPOT_TEST_URL").expect("GAMEDEPOT_TEST_URL");
     let token = std::env::var("GAMEDEPOT_TEST_TOKEN").expect("GAMEDEPOT_TEST_TOKEN");
     let version_id = std::env::var("GAMEDEPOT_TEST_VERSION_ID").expect("GAMEDEPOT_TEST_VERSION_ID");
+    // The release endpoint returns digest, size and manifest url only, so the game id has
+    // to come from the environment — it is what the install is reported against.
+    let game_id = std::env::var("GAMEDEPOT_TEST_GAME_ID").expect("GAMEDEPOT_TEST_GAME_ID");
 
     let client = HttpApiClient::new(url.clone(), Some(token.clone())).unwrap();
 
@@ -66,7 +70,13 @@ async fn live_roundtrip() {
         max_attempts: 3,
         sleeper: Arc::new(SystemSleeper),
     };
-    let report: InstallReport = installer.install_version("g", &version_id, &dest).await.expect("install");
+    // The real game id from the release, not a placeholder: install_version only uses it
+    // for local bookkeeping, so a literal here would let the whole identity chain go
+    // untested while still passing.
+    let report: InstallReport = installer
+        .install_version(&game_id, &version_id, &dest)
+        .await
+        .expect("install");
     println!("installed {} files, {} bytes", report.files.len(), report.bytes);
     assert!(!report.files.is_empty());
 
@@ -78,6 +88,26 @@ async fn live_roundtrip() {
         assert_eq!(hex::encode(h.finalize()), f.sha256, "file hash mismatch {}", f.path);
     }
     println!("all files verify on disk");
+
+    // Report the install the way sync.rs does after a successful one, then ask the server
+    // what it thinks this device holds. Nothing else in the suite touches /api/v1/installs,
+    // which is the only source of the "installed on your devices" column in the dashboard's
+    // player library — so that column was unproven until now.
+    client
+        .report_install(&game_id, &version_id)
+        .await
+        .expect("report install");
+    let after = client.library().await.expect("library after report");
+    let entry = after
+        .iter()
+        .find(|g| g.id == game_id)
+        .expect("the installed game is missing from the library");
+    assert_eq!(
+        entry.installed_version_id.as_deref(),
+        Some(version_id.as_str()),
+        "the server did not record this device's install"
+    );
+    println!("server now reports {} installed on this device", entry.name);
 
     let _ = std::fs::remove_dir_all(&dest);
     let _ = std::fs::remove_dir_all(&cache_dir);
