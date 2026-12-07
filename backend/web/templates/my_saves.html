@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} - GameDepot</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100">
+  {{template "nav" .}}
+  <main class="mx-auto max-w-4xl px-6 py-8">
+    <h1 class="text-xl font-semibold">My saves</h1>
+    <p class="text-sm text-zinc-400 mt-1">Cloud save slots for this account. Each push from a paired device becomes a version; pinned versions are never pruned.</p>
+    {{template "flash" .}}
+
+    {{if .Slots}}
+    <div class="mt-5 overflow-x-auto rounded-lg border border-zinc-800">
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-zinc-400">
+          <th class="py-2 px-3">Game</th><th class="px-3">Slot</th><th class="px-3">Head</th>
+          <th class="px-3 text-right">Versions</th><th class="px-3">Updated</th><th class="px-3"></th>
+        </tr></thead>
+        <tbody>
+          {{range .Slots}}
+          <tr class="border-t border-zinc-800">
+            <td class="py-2 px-3 font-medium">{{.Game}}</td>
+            <td class="px-3"><span class="font-mono text-xs text-zinc-500">#{{.Slot.SlotIndex}}</span> {{if .Slot.Label}}{{.Slot.Label}}{{else}}<span class="text-zinc-600">unlabelled</span>{{end}}</td>
+            <td class="px-3">{{if .VersionName}}v{{.VersionName}}{{else}}<span class="text-zinc-600">empty</span>{{end}}</td>
+            <td class="px-3 text-right">{{.Versions}}</td>
+            <td class="px-3 text-zinc-400 text-xs">{{.Updated}}</td>
+            <td class="px-3 text-right">
+              {{if .Pinned}}<span class="rounded border border-lime-500/40 bg-lime-500/10 px-2 py-0.5 text-xs text-lime-300">pinned</span>{{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    <p class="mt-3 text-xs text-zinc-500">
+      Pinning, restoring and deleting a version happen on the paired device that owns the
+      slot, because a restore writes files into that machine's save directory. This page is
+      a read-only view of what the account holds.
+    </p>
+    {{else}}
+    <div class="mt-5 rounded-lg border border-zinc-800 bg-zinc-900/40 p-6 text-sm text-zinc-400">
+      No save slots yet. A slot appears the first time a paired device pushes saves for a
+      game, and a game only collects anything once the instance owner records its save
+      locations on the game page.
+    </div>
+    {{end}}
+  </main>
+</body>
+</html>

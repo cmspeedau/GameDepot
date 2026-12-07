@@ -153,8 +153,22 @@ func (s *Server) Handler() http.Handler {
 	dash := r.Group("/dashboard")
 	dash.Use(s.requireSessionMiddleware(), s.csrfProtect())
 	dash.GET("", s.handleDashboard)
-	// The caller's own sessions are the only user-facing dashboard page today: the list is
-	// already scoped to the session's user, and revoking is checked against it.
+	// The player-facing surface: the library as a reader, this account's own saves, and its
+	// settings. Everything here reads the caller's user id or the shared catalog, never
+	// another account's data, and none of it edits the catalog.
+	dash.GET("/library", s.handleLibraryPage)
+	dash.GET("/my-saves", s.handleMySavesPage)
+	dash.GET("/settings", s.handleSettingsPage)
+	dash.POST("/settings/profile", s.handleUpdateProfile)
+	dash.POST("/settings/password", s.handleChangePassword)
+	dash.POST("/settings/clients/:id/revoke", s.handleRevokeOwnClient)
+	// Covers are catalog art shared by every page; the same handler the device API uses,
+	// reached with a session instead of a bearer token. Without this the dashboard could
+	// only ever show a cover as a uuid in a text field.
+	dash.GET("/objects/:id", s.handleObjectServe)
+
+	// The caller's own sessions: the list is already scoped to the session's user, and
+	// revoking is checked against it.
 	dash.GET("/sessions", s.handleSessionsPage)
 	dash.POST("/sessions/:id/revoke", s.handleRevokeSession)
 

@@ -1,0 +1,94 @@
+{{define "library_grid"}}
+{{if .Games}}
+<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+  {{range .Games}}
+  <article class="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/40 transition-all hover:border-zinc-700 hover:bg-zinc-900/70">
+    <div class="aspect-[460/215] bg-zinc-950">
+      {{if .CoverObjectID}}
+      <img src="/dashboard/objects/{{.CoverObjectID}}" alt="" loading="lazy" class="h-full w-full object-cover">
+      {{else}}
+      <div class="flex h-full items-end p-3 text-sm font-semibold text-zinc-500">{{.Name}}</div>
+      {{end}}
+    </div>
+    <div class="space-y-2 p-3">
+      <h3 class="truncate text-sm font-semibold">{{.Name}}</h3>
+      <div class="flex flex-wrap gap-1 text-xs">
+        {{if .Provenance}}<span class="rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-400">{{.Provenance}}</span>{{end}}
+        {{if .Version}}<span class="rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-400">{{.Version}} · {{.VersionPlatform}}</span>{{end}}
+        {{if .OnServer}}<span class="rounded border border-lime-500/40 bg-lime-500/10 px-1.5 py-0.5 text-lime-300">on server</span>{{end}}
+        {{if .InstalledOn}}<span class="rounded border border-cyan-400/40 bg-cyan-400/10 px-1.5 py-0.5 text-cyan-300">installed</span>{{end}}
+      </div>
+      <dl class="space-y-1 text-xs text-zinc-400">
+        {{if .Version}}
+        <div class="flex justify-between gap-2"><dt>Size</dt><dd class="text-zinc-300">{{bytes .Size}}</dd></div>
+        {{end}}
+        <div class="flex justify-between gap-2">
+          <dt>Playtime</dt>
+          <dd class="text-zinc-300">{{if .Playtime}}{{.Playtime}}{{else}}—{{end}}</dd>
+        </div>
+        <div class="flex justify-between gap-2"><dt>Last played</dt><dd class="text-zinc-300">{{if .LastPlayed}}{{.LastPlayed}}{{else}}never{{end}}</dd></div>
+        <div class="flex justify-between gap-2">
+          <dt>Saves</dt>
+          <dd class="text-zinc-300">{{if .SaveSlots}}{{.SaveSlots}} slot(s){{else}}off{{end}}</dd>
+        </div>
+        {{if .Compatibility}}
+        <div class="flex justify-between gap-2">
+          <dt>Reported</dt>
+          <dd class="text-zinc-300">{{.Compatibility}}</dd>
+        </div>
+        {{end}}
+      </dl>
+      {{if .InstalledOn}}
+      <p class="text-xs text-zinc-500">On: <span class="text-zinc-400">{{join .InstalledOn ", "}}</span></p>
+      {{else if .OnServer}}
+      <p class="text-xs text-zinc-500">Detected in <span class="text-zinc-400">{{.ServerLibrary}}</span> — install it from a device without re-downloading.</p>
+      {{end}}
+    </div>
+  </article>
+  {{end}}
+</div>
+{{else}}
+<p class="py-10 text-center text-sm text-zinc-500">
+  {{if .Search}}No titles match &ldquo;{{.Search}}&rdquo;.{{else}}Nothing in the catalog yet. The instance owner adds games from Games or Discovery.{{end}}
+</p>
+{{end}}
+<div class="mt-4 flex items-center justify-between text-sm text-zinc-400">
+  <span>{{.Total}} titles &middot; page {{.Page}} of {{.Pages}}</span>
+  <div class="flex items-center gap-2">
+    {{if gt .Page 1}}
+    <a href="{{listURL "/dashboard/library" .Prev .Search}}" hx-get="{{listURL "/dashboard/library" .Prev .Search}}" hx-target="#library-grid" hx-swap="innerHTML" class="rounded border border-zinc-800 px-3 py-1">Previous</a>
+    {{end}}
+    {{if lt .Page .Pages}}
+    <a href="{{listURL "/dashboard/library" .Next .Search}}" hx-get="{{listURL "/dashboard/library" .Next .Search}}" hx-target="#library-grid" hx-swap="innerHTML" class="rounded border border-zinc-800 px-3 py-1">Next</a>
+    {{end}}
+  </div>
+</div>
+{{end}}
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} - GameDepot</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100">
+  {{template "nav" .}}
+  <main class="mx-auto max-w-6xl px-6 py-8">
+    <div class="mb-4">
+      <h1 class="text-xl font-semibold">Library</h1>
+      <p class="text-sm text-zinc-400 mt-1">What this instance holds, and what your devices have installed. Installing and playing happen on a paired device; this page is for looking.</p>
+    </div>
+    {{template "flash" .}}
+    <input type="search" name="q" value="{{.Search}}" placeholder="Search titles"
+           hx-get="/dashboard/library" hx-target="#library-grid" hx-swap="innerHTML"
+           hx-trigger="keyup changed delay:300ms"
+           class="mb-5 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2" />
+    <div id="library-grid">
+      {{template "library_grid" .}}
+    </div>
+  </main>
+</body>
+</html>

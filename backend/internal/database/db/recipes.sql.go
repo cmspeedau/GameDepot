@@ -111,6 +111,44 @@ func (q *Queries) GetRunnerRecipeForVersion(ctx context.Context, arg GetRunnerRe
 	return i, err
 }
 
+const listGameRecipes = `-- name: ListGameRecipes :many
+SELECT DISTINCT ON (game_id) id, game_id, version_id, profile, source, compatibility, created_at, updated_at
+FROM runner_recipes
+WHERE version_id IS NULL
+ORDER BY game_id ASC, updated_at DESC
+`
+
+// One row per game, newest first: the player library shows compatibility for every title
+// in one pass, where calling GetRunnerRecipeForGame per game would be a query each.
+func (q *Queries) ListGameRecipes(ctx context.Context) ([]RunnerRecipe, error) {
+	rows, err := q.db.Query(ctx, listGameRecipes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RunnerRecipe
+	for rows.Next() {
+		var i RunnerRecipe
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.VersionID,
+			&i.Profile,
+			&i.Source,
+			&i.Compatibility,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunnerRecipes = `-- name: ListRunnerRecipes :many
 SELECT id, game_id, version_id, profile, source, compatibility, created_at, updated_at
 FROM runner_recipes

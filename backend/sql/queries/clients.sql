@@ -29,6 +29,9 @@ RETURNING id, user_id, name, platform, scopes, created_at, last_seen_at;
 -- name: RevokeClient :exec
 UPDATE clients SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL;
 
+-- name: RevokeClientForUser :execrows
+UPDATE clients SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL;
+
 -- name: UpsertClientInstall :one
 INSERT INTO client_installs (id, client_id, game_id, version_id)
 VALUES ($1, $2, $3, $4)

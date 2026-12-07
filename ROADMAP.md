@@ -411,6 +411,20 @@ What ships, and in what shape. Decided 2026-12-06.
   phase 7 items needing a live launch or a second platform still read `[~]`: they are
   waiting on that test, not on code. It is also why the Windows and macOS cloud-save path
   templates are written and unit-tested but unproven on real hosts.
+- **The dashboard has two audiences now.** A normal account reaches
+  `GET /dashboard/library` (what the instance holds, which of *their* devices
+  installed it, their playtime and save slots), `GET /dashboard/my-saves` (slots and
+  version counts, read-only because a restore writes files onto a device) and
+  `GET /dashboard/settings` (display name, own password change, own paired devices,
+  a link to their own sessions). Covers reach a session through
+  `GET /dashboard/objects/:id`, reusing the device API's handler: until then the
+  dashboard could only show a cover as a uuid in a text field. Everything else stays
+  admin-only, and these are the whole exempt list — each reads the caller's user id
+  or the shared catalog, never another account's rows. A self-service password
+  change verifies the current password and then deletes every session for the
+  account, so an old browser cannot keep a valid cookie against a rotated secret;
+  retiring a device uses `RevokeClientForUser`, because the unscoped
+  `RevokeClient` would let any account unpair someone else's machine.
 - **The cache node lands after v1**, not with it.
 
 ## Version 2

@@ -618,3 +618,195 @@ func TestLiveSavePathSurfaceReachesTheClient(t *testing.T) {
 		t.Errorf("after deleting the file path, %d rows remain, want 1 (the registry one)", n)
 	}
 }
+
+// TestLivePlayerSurface checks the pages a normal account is allowed to use, and the two
+// authorisation boundaries they cross: changing your own password must verify the current
+// one and must not be forgeable, and retiring a device must only ever touch your own.
+// Gated with GAMEDEPOT_LIVE_DB=1.
+func TestLivePlayerSurface(t *testing.T) {
+	if os.Getenv("GAMEDEPOT_LIVE_DB") != "1" {
+		t.Skip("set GAMEDEPOT_LIVE_DB=1 and DATABASE_URL to check against a real database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), pool)
+
+	hash, err := auth.HashPassword("correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	theirs := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	for _, u := range []pgtype.UUID{mine, theirs} {
+		if _, err := s.db.CreateUser(ctx, db.CreateUserParams{
+			ID: u, Username: "player-" + uuid.UUID(u.Bytes).String()[:8], DisplayName: "",
+			PasswordHash: hash, Admin: false,
+		}); err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+	}
+	defer func() {
+		for _, u := range []pgtype.UUID{mine, theirs} {
+			_, _ = pool.Exec(ctx, "DELETE FROM clients WHERE user_id = $1", u)
+			_, _ = pool.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u)
+			_, _ = pool.Exec(ctx, "DELETE FROM users WHERE id = $1", u)
+		}
+	}()
+
+	tok, err := s.sessions.Create(ctx, uuid.UUID(mine.Bytes), false, "player probe")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	sess, err := s.sessions.Get(ctx, tok)
+	if err != nil {
+		t.Fatalf("read session: %v", err)
+	}
+	csrf := base64.RawURLEncoding.EncodeToString(sess.CSRF)
+
+	router := s.Handler()
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: tok})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	post := func(path, form string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("_csrf="+csrf+"&"+form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: tok})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	// The player pages open for a non-admin, and each renders its own content.
+	for path, marker := range map[string]string{
+		"/dashboard/library":  "Library",
+		"/dashboard/my-saves": "My saves",
+		"/dashboard/settings": "Paired devices",
+	} {
+		w := get(path)
+		if w.Code != http.StatusOK {
+			t.Errorf("GET %s -> %d, want 200", path, w.Code)
+			continue
+		}
+		if !strings.Contains(w.Body.String(), marker) {
+			t.Errorf("GET %s did not render %q", path, marker)
+		}
+	}
+
+	// Covers are reachable with a session. An unknown id is a 404 from the handler, not a
+	// 403 from the role gate, which is what proves the route is wired for players.
+	if w := get("/dashboard/objects/" + uuid.NewString()); w.Code != http.StatusNotFound {
+		t.Errorf("unknown object -> %d, want 404 from the handler", w.Code)
+	}
+
+	// A wrong current password changes nothing.
+	before := ""
+	if err := pool.QueryRow(ctx, "select password_hash from users where id = $1", mine).Scan(&before); err != nil {
+		t.Fatalf("read hash: %v", err)
+	}
+	w := post("/dashboard/settings/password", "current=completely+wrong&new=a+brand+new+secret")
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "current password is incorrect") {
+		t.Errorf("wrong current password -> %q, want rejection", loc)
+	}
+	var after string
+	if err := pool.QueryRow(ctx, "select password_hash from users where id = $1", mine).Scan(&after); err != nil {
+		t.Fatalf("read hash: %v", err)
+	}
+	if after != before {
+		t.Fatal("the password changed despite the wrong current password")
+	}
+
+	// Too short is refused before any verification work happens.
+	if loc := post("/dashboard/settings/password", "current=correct horse battery&new=short").Header().Get("Location"); !strings.Contains(loc, "too short") {
+		t.Errorf("short password -> %q, want the length rejection", loc)
+	}
+
+	// The real change succeeds, and every session for the account is dropped.
+	w = post("/dashboard/settings/password", "current=correct horse battery&new=a+brand+new+secret")
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "/signin") {
+		t.Errorf("password change -> %q, want a redirect to sign in", loc)
+	}
+	var changed int
+	if err := pool.QueryRow(ctx, "select count(*) from users where id = $1 and password_hash <> $2", mine, before).Scan(&changed); err != nil {
+		t.Fatalf("compare hash: %v", err)
+	}
+	if changed != 1 {
+		t.Error("the password hash did not change on a verified change")
+	}
+	var left int
+	if err := pool.QueryRow(ctx, "select count(*) from sessions where user_id = $1", mine).Scan(&left); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if left != 0 {
+		t.Errorf("%d sessions survived a password change, want 0", left)
+	}
+
+	// Device revoke: another account's client is untouched, and the count says so.
+	// The password change above deleted this account's sessions — which is the point — so
+	// every step from here runs on a fresh session.
+	tok2, err := s.sessions.Create(ctx, uuid.UUID(mine.Bytes), false, "player probe 2")
+	if err != nil {
+		t.Fatalf("session 2: %v", err)
+	}
+	sess2, err := s.sessions.Get(ctx, tok2)
+	if err != nil {
+		t.Fatalf("read session 2: %v", err)
+	}
+	csrf2 := base64.RawURLEncoding.EncodeToString(sess2.CSRF)
+	postAs := func(token, csrf, path, form string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("_csrf="+csrf+"&"+form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: token})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	otherClient := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	if _, err := pool.Exec(ctx,
+		"insert into clients (id, user_id, name, platform, token_hash, scopes) values ($1,$2,'victim','linux','hash-AA','{depot:read}')",
+		otherClient, theirs); err != nil {
+		t.Fatalf("create other client: %v", err)
+	}
+	w = postAs(tok2, csrf2, "/dashboard/settings/clients/"+uuid.UUID(otherClient.Bytes).String()+"/revoke", "")
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "device not found") {
+		t.Errorf("revoking another account's device -> %q, want device not found", loc)
+	}
+	var revokedAt bool
+	if err := pool.QueryRow(ctx, "select revoked_at is not null from clients where id = $1", otherClient).Scan(&revokedAt); err != nil {
+		t.Fatalf("read client: %v", err)
+	}
+	if revokedAt {
+		t.Fatal("one account revoked another account's device")
+	}
+
+	myClient := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	if _, err := pool.Exec(ctx,
+		"insert into clients (id, user_id, name, platform, token_hash, scopes) values ($1,$2,'mine','linux','hash-BB','{depot:read}')",
+		myClient, mine); err != nil {
+		t.Fatalf("create my client: %v", err)
+	}
+	w = postAs(tok2, csrf2, "/dashboard/settings/clients/"+uuid.UUID(myClient.Bytes).String()+"/revoke", "")
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "device revoked") {
+		t.Errorf("revoking my own device -> %q, want device revoked", loc)
+	}
+	if err := pool.QueryRow(ctx, "select revoked_at is not null from clients where id = $1", myClient).Scan(&revokedAt); err != nil {
+		t.Fatalf("read client: %v", err)
+	}
+	if !revokedAt {
+		t.Error("own device was not revoked")
+	}
+}

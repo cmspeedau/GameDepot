@@ -396,6 +396,23 @@ func (q *Queries) RevokeClient(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
+const revokeClientForUser = `-- name: RevokeClientForUser :execrows
+UPDATE clients SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+`
+
+type RevokeClientForUserParams struct {
+	ID     pgtype.UUID
+	UserID pgtype.UUID
+}
+
+func (q *Queries) RevokeClientForUser(ctx context.Context, arg RevokeClientForUserParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeClientForUser, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const touchClient = `-- name: TouchClient :exec
 UPDATE clients SET last_seen_at = now() WHERE id = $1
 `

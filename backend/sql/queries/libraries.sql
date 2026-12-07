@@ -71,3 +71,12 @@ LEFT JOIN users u ON u.id = r.published_by
 WHERE g.name ILIKE $1
 ORDER BY r.published_at DESC
 LIMIT $2 OFFSET $3;
+
+-- name: ListLatestReleases :many
+-- Newest published release per game, in one pass: the player library shows a row for every
+-- title, and asking for each game's releases separately would be a query per game.
+SELECT DISTINCT ON (r.game_id) r.id, r.game_id, r.version_id, r.digest, r.total_size, r.published_at,
+       v.name AS version_name, v.platform AS version_platform
+FROM releases r
+JOIN game_versions v ON v.id = r.version_id
+ORDER BY r.game_id ASC, r.published_at DESC;

@@ -225,6 +225,56 @@ func (q *Queries) ListAllReleases(ctx context.Context) ([]ListAllReleasesRow, er
 	return items, nil
 }
 
+const listLatestReleases = `-- name: ListLatestReleases :many
+SELECT DISTINCT ON (r.game_id) r.id, r.game_id, r.version_id, r.digest, r.total_size, r.published_at,
+       v.name AS version_name, v.platform AS version_platform
+FROM releases r
+JOIN game_versions v ON v.id = r.version_id
+ORDER BY r.game_id ASC, r.published_at DESC
+`
+
+type ListLatestReleasesRow struct {
+	ID              pgtype.UUID
+	GameID          pgtype.UUID
+	VersionID       pgtype.UUID
+	Digest          string
+	TotalSize       int64
+	PublishedAt     pgtype.Timestamptz
+	VersionName     string
+	VersionPlatform string
+}
+
+// Newest published release per game, in one pass: the player library shows a row for every
+// title, and asking for each game's releases separately would be a query per game.
+func (q *Queries) ListLatestReleases(ctx context.Context) ([]ListLatestReleasesRow, error) {
+	rows, err := q.db.Query(ctx, listLatestReleases)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLatestReleasesRow
+	for rows.Next() {
+		var i ListLatestReleasesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.VersionID,
+			&i.Digest,
+			&i.TotalSize,
+			&i.PublishedAt,
+			&i.VersionName,
+			&i.VersionPlatform,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLibraries = `-- name: ListLibraries :many
 SELECT id, name, path, kind, created_at FROM libraries ORDER BY created_at ASC
 `

@@ -52,12 +52,22 @@ Out of scope:
 - The database stores a SHA-256 hash of the session token, never the token.
 - Every state-changing form carries a CSRF token bound to the session, compared in
   constant time, and rotated on sign-in.
-- Every dashboard route that changes the instance or reads another person's data is behind
-  an administrator check (`requireAdmin` on the route group), enforced in the middleware and
-  not in the navigation. Before this existed the nav merely hid those tabs while every one
-  of them answered 200 to any signed-in user, including `POST /dashboard/games/:id/delete`.
-- A normal user reaches the home page and their own sessions; session revocation is scoped
-  to the caller (`DeleteSessionForUser`), so one account cannot sign another out.
+- Every dashboard route that changes the instance or reads another person's data
+  is behind an administrator check (`requireAdmin` on the route group), enforced in
+  the middleware and not in the navigation. Before this existed the nav merely hid
+  those tabs while every one of them answered 200 to any signed-in user, including
+  `POST /dashboard/games/:id/delete`.
+- A normal user reaches the home page, their own sessions, their library view,
+  their save slots and their account settings; each reads the caller's user id,
+  never another account's rows. Changing your own password verifies the current one
+  first and then deletes every session for the account, so an old browser cannot
+  keep a valid cookie against a rotated secret. Retiring a paired device is scoped
+  to its owner (`RevokeClientForUser`); the unscoped variant would let any account
+  unpair anyone's machine.
+- Covers are served to sessions by `GET /dashboard/objects/:id`, the same handler
+  the device API uses. Catalog art is shared by every account on the instance, so
+  this is not a per-user secret; anything that *is* per-user stays behind the
+  bearer token.
 - Sign-in responses do not reveal whether a username exists. Password verification uses
   Argon2id.
 - Failed sign-ins, setup attempts and pairing claims are rate limited per IP and per

@@ -23,6 +23,14 @@ FROM runner_recipes
 WHERE game_id = $1
 ORDER BY updated_at DESC;
 
+-- name: ListGameRecipes :many
+-- One row per game, newest first: the player library shows compatibility for every title
+-- in one pass, where calling GetRunnerRecipeForGame per game would be a query each.
+SELECT DISTINCT ON (game_id) id, game_id, version_id, profile, source, compatibility, created_at, updated_at
+FROM runner_recipes
+WHERE version_id IS NULL
+ORDER BY game_id ASC, updated_at DESC;
+
 -- name: UpdateRunnerRecipe :one
 UPDATE runner_recipes
 SET profile = $2,
