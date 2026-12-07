@@ -382,14 +382,27 @@ func (c *Client) entitlements(ctx context.Context) ([]Entitlement, error) {
 	return out, nil
 }
 
-// catalogGameItemTypes are catalog item types that are a playable product rather than
-// engine content, a wallpaper or a reward token.
+// catalogNonGameItemTypes are catalog item types that are certainly not a playable
+// product.
 //
-// This replaced an entitlementType filter, which cannot work: Satisfactory is granted as
-// AUDIENCE on a real account, and the predecessor's own notes record dozens of AUDIENCE
-// reward rows on a hundred-entitlement account. entitlementType describes the grant;
-// the catalog item's itemType describes the product.
-var catalogGameItemTypes = map[string]bool{"GAME": true}
+// It is a deny-list, and it starts empty on purpose. The first version required
+// itemType == "GAME"; on a real account all 113 entitled candidates came back with some
+// other value, so an allow-list built on a guessed enum value hid every game instead of
+// filtering anything out. The vocabulary Epic actually sends is now logged, and only
+// observed non-product values belong here.
+//
+// The cost of an empty deny-list is a list that may include DLC, wallpapers and engine
+// content. That is the honest direction to be wrong in: showing too much is visible and
+// one line fixes it, while hiding a game an operator owns looks like an empty library.
+var catalogNonGameItemTypes = map[string]bool{}
+
+// isNonGameItem reports whether a catalog item type is explicitly excluded. Comparison is
+// case- and space-insensitive, because exact-matching a provider enum is what caused the
+// detour this replaces.
+func isNonGameItem(itemType string) bool {
+	key := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(itemType), " ", ""))
+	return catalogNonGameItemTypes[key]
+}
 
 // epicProductIDPattern matches the <namespace>/<catalogItemId> pair acquisition needs.
 var epicProductIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
@@ -523,6 +536,9 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 	// counts say which stage dropped it, in one line, without naming anything.
 	var entitled, candidates, added, droppedNull, droppedNotGame, droppedDuplicate, catalogHits int
 	var candidatesList []LibraryRecord
+	// itemTypes counts the catalog's item type values, so the enum is learned from the
+	// provider instead of assumed. Keys are provider vocabulary, not account data.
+	itemTypes := map[string]int{}
 	if err != nil {
 		// Worth a line rather than silence: the result is a shorter list than the
 		// account actually has, and nothing on the page would say so.
@@ -569,13 +585,20 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 					droppedNull++
 					continue
 				}
-				// An explicit non-game type is excluded. An absent itemType is not: the
-				// working client never read that field, so requiring it would drop every
-				// entitled product the moment Epic leaves it out, which is the exact
-				// failure this code exists to remove.
-				if item.ItemType != "" && !catalogGameItemTypes[item.ItemType] {
+				// Record the vocabulary before deciding anything with it. Epic's item
+				// types were guessed wrong once already, and the counts are the only
+				// way to stop guessing.
+				shown := item.ItemType
+				if shown == "" {
+					shown = "(absent)"
+				}
+				itemTypes[shown]++
+				// Only an explicitly excluded type is dropped. Everything else is kept,
+				// because an allow-list built on an unobserved enum value is what hid
+				// all 113 entitled candidates on the first attempt.
+				if isNonGameItem(item.ItemType) {
 					droppedNotGame++
-					continue // engine content, wallpapers, reward tokens
+					continue
 				}
 				// The catalog's install name is the identity the launcher records share,
 				// so this is what stops a game appearing once per source.
@@ -597,7 +620,14 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 	}
 
 	// Counts only. These say which stage dropped a title without naming anything, which
-	// is the difference between one more theory and an answer.
+	// is the difference between one more theory and an answer. item_types is the one
+	// non-count field and is still safe: it is Epic's own enum vocabulary, not account
+	// data, and it is what turns the next filter from a guess into a fact.
+	types := make([]string, 0, len(itemTypes))
+	for value, n := range itemTypes {
+		types = append(types, fmt.Sprintf("%s=%d", value, n))
+	}
+	sort.Strings(types)
 	slog.InfoContext(ctx, "epic library assembled",
 		"launcher_records", len(records),
 		"launcher_listed", len(keep),
@@ -608,6 +638,7 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 		"dropped_null", droppedNull,
 		"dropped_not_game", droppedNotGame,
 		"dropped_duplicate", droppedDuplicate,
+		"item_types", strings.Join(types, " "),
 		"listed", len(games))
 
 	return games, nil

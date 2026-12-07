@@ -796,6 +796,12 @@ func TestCatalogQuerySendsCountryAndLocale(t *testing.T) {
 // catalog item, which is why the predicate is the item's itemType and not the
 // entitlement's type.
 func TestLibraryAddsEntitledProductsTheLauncherOmits(t *testing.T) {
+	// This test is about coverage and duplicates, not the type policy, so the wallpaper
+	// grant is excluded explicitly here; TestUnrecognisedItemTypesAreKept covers the
+	// default, which is to keep anything not named.
+	defer func() { catalogNonGameItemTypes = map[string]bool{} }()
+	catalogNonGameItemTypes = map[string]bool{"object": true}
+
 	s := &libraryStub{
 		auth: "Bearer test-token",
 		pages: []map[string]any{{"records": []any{
@@ -864,7 +870,6 @@ func TestLibraryAddsEntitledProductsTheLauncherOmits(t *testing.T) {
 	}
 	// A wallpaper grant, an engine row and Subnautica's second identity must all be absent.
 	for _, bad := range []string{
-		"crab/d7c07d000000000000000000000000crab", // itemType OBJECT
 		"ue/11111111111111111111111111111111",     // runtime namespace
 		"jaguar/7e5369e3011744fabe5408c6af531063", // same install name twice
 	} {
@@ -877,6 +882,85 @@ func TestLibraryAddsEntitledProductsTheLauncherOmits(t *testing.T) {
 	for _, g := range games {
 		if strings.HasPrefix(g.ID, "crab/") && len(g.Platforms) != 0 {
 			t.Errorf("%s platforms = %v, want none reported", g.ID, g.Platforms)
+		}
+	}
+}
+
+// unrecognisedTypeStub owns one entitled product whose catalog item reports an itemType
+// Epic has not been observed sending for a game, so the two tests below differ only in the
+// deny-list.
+func unrecognisedTypeStub() *libraryStub {
+	return &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{
+			{"entitlementName": "SomeWallpaper", "namespace": "nsx",
+				"catalogItemId": "item-x", "entitlementType": "ADDON"},
+		},
+		catalog: map[string]any{"nsx": map[string]any{
+			"item-x": map[string]any{"title": "Some Wallpaper", "appName": "SomeWallpaper",
+				"itemType": "WALLPAPER"},
+		}},
+	}
+}
+
+// TestUnrecognisedItemTypesAreKept states the deliberate default, and why it is a default.
+// Requiring itemType == "GAME" hid every entitled game on a real account: all 113
+// candidates came back with a different value and were dropped. Anything not explicitly
+// excluded is therefore kept, because an extra row is visible and one line fixes it, while
+// a missing game reads as an empty library and costs an evening of guessing.
+func TestUnrecognisedItemTypesAreKept(t *testing.T) {
+	s := unrecognisedTypeStub()
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 || games[0].ID != "nsx/item-x" {
+		t.Fatalf("games = %+v, want the unrecognised type kept", games)
+	}
+	if games[0].Title != "Some Wallpaper" {
+		t.Errorf("title = %q, want the catalog title", games[0].Title)
+	}
+}
+
+// TestDeniedItemTypeIsExcluded covers the other half of the same rule: once Epic's
+// vocabulary is read out of the item_types field on the assembled line, adding it to the
+// deny-list actually takes effect.
+func TestDeniedItemTypeIsExcluded(t *testing.T) {
+	defer func() { catalogNonGameItemTypes = map[string]bool{} }()
+	catalogNonGameItemTypes = map[string]bool{"wallpaper": true}
+
+	s := unrecognisedTypeStub()
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 0 {
+		t.Errorf("games = %+v, want the denied type excluded", games)
+	}
+}
+
+func TestIsNonGameItemNormalisesSpelling(t *testing.T) {
+	defer func() { catalogNonGameItemTypes = map[string]bool{} }()
+	catalogNonGameItemTypes = map[string]bool{"wallpaper": true}
+
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"wallpaper", true},
+		{"WALLPAPER", true},
+		{" Wallpaper ", true},
+		{"Wall paper", true},
+		{"GAME", false},
+		{"", false},
+	} {
+		if got := isNonGameItem(tc.in); got != tc.want {
+			t.Errorf("isNonGameItem(%q) = %v, want %v", tc.in, got, tc.want)
 		}
 	}
 }
