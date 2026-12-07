@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	db "github.com/cmspeedau/gamedepot/internal/database/db"
+	"github.com/cmspeedau/gamedepot/internal/tasks"
 )
 
 // TestLibrariesPageRenders keeps the scan surface honest (ADR-0003): the page is the only
@@ -255,5 +256,69 @@ func TestReleasesPageRenders(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "Nothing published yet") {
 		t.Error("an empty depot must say so and point at Publish")
+	}
+}
+
+func TestTasksPageRenders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	rows := []taskRow{
+		{ID: uuid.NewString(), Kind: "ingest", Target: "gog:1001:windows", State: "running",
+			Running: true, Pct: 42, Updated: "7 Dec 2026, 19:12", Ago: "just now"},
+		{ID: uuid.NewString(), Kind: "publish", State: "failed", Failed: true, Pct: 30,
+			Updated: "7 Dec 2026, 18:02", Ago: "1 h ago"},
+		{ID: uuid.NewString(), Kind: "integrity", State: "done", Done: true, Pct: 100,
+			Updated: "7 Dec 2026, 17:00", Ago: "2 h ago"},
+	}
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "tasks.html", gin.H{
+		"Title": "Tasks", "Tasks": rows, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("tasks.html: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"ingest", "gog:1001:windows", "running", "failed", "done", "width: 42%", "just now",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("tasks page missing %q", want)
+		}
+	}
+	if !strings.Contains(out, `href="/dashboard/tasks/`) {
+		t.Error("a task row must link to its own page")
+	}
+	// The list is in-memory only, so the page has to say that rather than let an
+	// operator read an empty table as "nothing ever ran".
+	if !strings.Contains(out, "restart clears this list") {
+		t.Error("the task list must state that a restart clears it")
+	}
+
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "tasks.html", gin.H{
+		"Title": "Tasks", "Tasks": []taskRow{}, "CSRF": "t",
+	}); err != nil {
+		t.Fatalf("empty tasks: %v", err)
+	}
+	if !strings.Contains(buf.String(), "Nothing is running") {
+		t.Error("an empty task list must say so and name what would appear")
+	}
+}
+
+// TestTaskPageLinksBackToTheList covers the dead end that prompted the list: the
+// redirect that lands on a task page offered no way out.
+func TestTaskPageLinksBackToTheList(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "task.html", gin.H{
+		"Title": "Task", "CSRF": "t", "Running": true,
+		"Task": tasks.View{ID: uuid.New(), Kind: "ingest", State: tasks.StateRunning},
+	}); err != nil {
+		t.Fatalf("task.html: %v", err)
+	}
+	if !strings.Contains(buf.String(), `href="/dashboard/tasks"`) {
+		t.Error("a task page must link back to the list")
 	}
 }

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} - GameDepot</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100">
+  {{template "nav" .}}
+  <main class="mx-auto max-w-4xl px-6 py-8">
+    <h1 class="text-xl font-semibold">Tasks</h1>
+    <p class="text-sm text-zinc-400 mt-1 mb-2">
+      Work this instance runs as a tracked job: store ingests and release builds. Integrity
+      checks and cleanup run on their own schedule in a separate loop and are reported in
+      the server log, so they do not appear here. Rows refresh every two seconds.
+    </p>
+    <p class="text-xs text-zinc-500 mb-5">
+      Task state lives in this process only. Nothing writes the <span class="font-mono">tasks</span>
+      table, so a restart clears this list and abandons whatever was running.
+    </p>
+    {{template "flash" .}}
+
+    <div id="tasks-rows" hx-get="/dashboard/tasks" hx-trigger="every 2s" hx-swap="innerHTML">
+      {{template "tasks_rows" .}}
+    </div>
+  </main>
+</body>
+</html>
+
+{{define "tasks_rows"}}
+{{if .Tasks}}
+<div class="overflow-x-auto rounded-lg border border-zinc-800">
+  <table class="w-full text-sm">
+    <thead><tr class="text-left text-zinc-400">
+      <th class="py-2 px-3">Kind</th><th class="px-3">Target</th><th class="px-3">State</th>
+      <th class="px-3 w-40">Progress</th><th class="px-3">Updated</th>
+    </tr></thead>
+    <tbody>
+      {{range .Tasks}}
+      <tr class="border-t border-zinc-800">
+        <td class="py-2 px-3">
+          <a href="/dashboard/tasks/{{.ID}}" class="font-medium text-lime-400 hover:text-lime-300">{{.Kind}}</a>
+        </td>
+        <td class="px-3 font-mono text-xs text-zinc-400">{{if .Target}}{{.Target}}{{else}}<span class="text-zinc-600">-</span>{{end}}</td>
+        <td class="px-3">
+          {{if .Running}}<span class="rounded border border-lime-500/40 bg-lime-500/10 px-2 py-0.5 text-xs text-lime-300">running</span>
+          {{else if .Done}}<span class="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300">done</span>
+          {{else if .Failed}}<span class="rounded border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-xs text-red-400">failed</span>
+          {{else}}<span class="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-400">{{.State}}</span>{{end}}
+        </td>
+        <td class="px-3">
+          <div class="h-2 w-full overflow-hidden rounded bg-zinc-800">
+            <div class="h-2 rounded bg-lime-600" style="width: {{.Pct}}%"></div>
+          </div>
+        </td>
+        <td class="px-3 text-xs text-zinc-400" title="{{.Updated}}">{{.Ago}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{else}}
+<div class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-6 text-sm text-zinc-400">
+  Nothing is running and nothing has run since this process started. An ingest from the
+  Discovery page, or a release build from Publish, appears here.
+</div>
+{{end}}
+{{end}}

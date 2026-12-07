@@ -331,6 +331,56 @@ func (s *Server) handlePublishSubmit(c *gin.Context) {
 
 // ---------- tasks ----------
 
+// taskRow is one line of the task list, formatted so the template does no arithmetic.
+type taskRow struct {
+	ID      string
+	Kind    string
+	Target  string
+	State   string
+	Running bool
+	Done    bool
+	Failed  bool
+	Pct     int
+	Updated string
+	Ago     string
+}
+
+// handleTasksPage lists what this process is running and what it recently finished.
+//
+// Every long operation redirects to a single task page and nothing linked back, so an
+// operator watching a 40 GB ingest could not see the others or leave that page without
+// retyping a URL. The list is process-local because nothing writes the tasks table, and
+// the page says so rather than implying history survives a restart.
+func (s *Server) handleTasksPage(c *gin.Context) {
+	views := s.tasks.List()
+	rows := make([]taskRow, 0, len(views))
+	for _, v := range views {
+		stamp := pgtype.Timestamptz{Time: v.UpdatedAt, Valid: true}
+		rows = append(rows, taskRow{
+			ID:      v.ID.String(),
+			Kind:    v.Kind,
+			Target:  v.Target,
+			State:   string(v.State),
+			Running: v.State == tasks.StateRunning,
+			Done:    v.State == tasks.StateDone,
+			Failed:  v.State == tasks.StateFailed,
+			Pct:     int(v.Progress * 100),
+			Updated: when(stamp),
+			Ago:     ago(stamp),
+		})
+	}
+	data := gin.H{
+		"Title": "Tasks",
+		"Tasks": rows,
+	}
+	if c.GetHeader("HX-Request") == "true" {
+		// The list polls, so the poll must return the table rather than a whole document.
+		s.render(c, "tasks_rows", data)
+		return
+	}
+	s.render(c, "tasks.html", data)
+}
+
 func (s *Server) handleTaskPage(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
@@ -339,7 +389,14 @@ func (s *Server) handleTaskPage(c *gin.Context) {
 	}
 	task, ok := s.tasks.Get(id)
 	if !ok {
-		c.String(404, "task not found")
+		// Nothing survives a restart: the registry is process-local, so the id a redirect
+		// handed the browser can be dead while the server is perfectly healthy. Say that
+		// rather than returning a bare string with no way back.
+		c.Status(404)
+		s.render(c, "error.html", gin.H{
+			"Title": "Task not found",
+			"Flash": "This task is no longer in this process. Task state is not persisted, so a restart clears it.",
+		})
 		return
 	}
 	view := task.View()

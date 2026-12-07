@@ -280,7 +280,8 @@ func TestAdminOnlyDestinationsAreHiddenFromUsers(t *testing.T) {
 
 	adminOnly := []string{"/dashboard/games", "/dashboard/releases/new", "/dashboard/releases",
 		"/dashboard/libraries", "/dashboard/users", "/dashboard/clients", "/dashboard/stores",
-		"/dashboard/invitations", "/dashboard/companies", "/dashboard/tags", "/dashboard/collections"}
+		"/dashboard/invitations", "/dashboard/companies", "/dashboard/tags", "/dashboard/collections",
+		"/dashboard/tasks"}
 
 	var buf bytes.Buffer
 	if err := s.templates.ExecuteTemplate(&buf, "dashboard.html", gin.H{
@@ -345,7 +346,8 @@ func TestAdminOnlyDestinationsAreHiddenFromUsers(t *testing.T) {
 	out = buf.String()
 	for _, path := range []string{"/dashboard/games", "/dashboard/releases", "/dashboard/releases/new",
 		"/dashboard/libraries", "/dashboard/users", "/dashboard/clients", "/dashboard/stores",
-		"/dashboard/sessions"} {
+		"/dashboard/sessions", "/dashboard/tasks", "/dashboard/tags", "/dashboard/companies",
+		"/dashboard/collections"} {
 		if !strings.Contains(out, `href="`+path+`"`) {
 			t.Errorf("administrator nav missing %s", path)
 		}

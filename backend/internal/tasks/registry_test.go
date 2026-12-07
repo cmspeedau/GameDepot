@@ -185,3 +185,84 @@ func splitLines(s string) []string {
 	}
 	return strings.Split(s, "\n")
 }
+
+func TestListSnapshotsNewestFirstWithTargets(t *testing.T) {
+	r := New()
+	release := make(chan struct{})
+	older := r.StartFor("ingest", "gog:1001:windows", uuid.Nil, blockFn(release))
+	// A short gap keeps CreatedAt distinct on a coarse clock; the tie-break is covered
+	// separately below so the two behaviours are tested apart.
+	time.Sleep(5 * time.Millisecond)
+	newer := r.StartFor("ingest", "epic:2002:linux", uuid.Nil, blockFn(release))
+
+	views := r.List()
+	if len(views) != 2 {
+		t.Fatalf("List() returned %d tasks, want 2", len(views))
+	}
+	if views[0].ID != newer.ID || views[1].ID != older.ID {
+		t.Errorf("List() is not newest first: got %s then %s", views[0].ID, views[1].ID)
+	}
+	// The target is what distinguishes two ingests on one page. Without it the list is
+	// a column of identical "ingest running" rows.
+	if views[0].Target != "epic:2002:linux" || views[1].Target != "gog:1001:windows" {
+		t.Errorf("List() lost the targets: %q, %q", views[0].Target, views[1].Target)
+	}
+
+	close(release)
+}
+
+func TestListTieBreakIsStable(t *testing.T) {
+	r := New()
+	release := make(chan struct{})
+	ids := map[uuid.UUID]bool{}
+	for i := 0; i < 6; i++ {
+		// Same kind, no target: nothing deduplicates them and they can share a timestamp.
+		task := r.Start("integrity", uuid.Nil, blockFn(release))
+		ids[task.ID] = true
+	}
+	first := r.List()
+	for i := 0; i < 20; i++ {
+		got := r.List()
+		for j := range got {
+			if got[j].ID != first[j].ID {
+				t.Fatalf("List() reordered between calls at %d: %s vs %s", j, got[j].ID, first[j].ID)
+			}
+		}
+	}
+	if len(first) != 6 {
+		t.Fatalf("List() returned %d tasks, want 6", len(first))
+	}
+	close(release)
+}
+
+// TestListIsSafeWhileTasksRun is the reason List returns View rather than *Task: a
+// worker mutates progress under the task's own lock while a page reads the list. Run
+// under -race, this fails if List ever hands out live pointers.
+func TestListIsSafeWhileTasksRun(t *testing.T) {
+	r := New()
+	release := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		r.Start("publish", uuid.Nil, func(ctx context.Context, task *Task) error {
+			for j := 0; j < 200; j++ {
+				task.SetProgress(float64(j) / 200)
+				task.AppendLog("step")
+			}
+			<-release
+			return nil
+		})
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				for _, v := range r.List() {
+					_ = v.Progress + float64(len(v.Log))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(release)
+}

@@ -204,6 +204,7 @@ func (s *Server) Handler() http.Handler {
 	admin.GET("/libraries/:id/scan", s.handleLibraryScan)
 	admin.GET("/releases/new", s.handlePublishPage)
 	admin.POST("/releases", s.handlePublishSubmit)
+	admin.GET("/tasks", s.handleTasksPage)
 	admin.GET("/tasks/:id", s.handleTaskPage)
 	admin.POST("/tasks/:id/cancel", s.handleTaskCancel)
 	admin.GET("/releases", s.handleReleasesPage)

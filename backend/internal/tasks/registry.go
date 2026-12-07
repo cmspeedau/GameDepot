@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -81,6 +82,7 @@ func (t *Task) Cancel() bool {
 type View struct {
 	ID        uuid.UUID
 	Kind      string
+	Target    string
 	State     State
 	Progress  float64
 	Log       string
@@ -95,6 +97,7 @@ func (t *Task) View() View {
 	return View{
 		ID:        t.ID,
 		Kind:      t.Kind,
+		Target:    t.Target,
 		State:     t.State,
 		Progress:  t.Progress,
 		Log:       t.Log,
@@ -161,4 +164,34 @@ func (r *Registry) Get(id uuid.UUID) (*Task, bool) {
 	t, ok := r.tasks[id]
 	r.mu.Unlock()
 	return t, ok
+}
+
+// List returns snapshots of every task this process knows about, newest first.
+//
+// Snapshots rather than *Task, because a worker goroutine mutates progress and log under
+// each task's own lock while a page reads them. The registry is process-local and nothing
+// writes the tasks table, so a restart forgets all of it: the page that shows this says so
+// instead of implying a durable history it does not have.
+func (r *Registry) List() []View {
+	r.mu.Lock()
+	tasks := make([]*Task, 0, len(r.tasks))
+	for _, t := range r.tasks {
+		tasks = append(tasks, t)
+	}
+	r.mu.Unlock()
+
+	views := make([]View, 0, len(tasks))
+	for _, t := range tasks {
+		views = append(views, t.View())
+	}
+	sort.Slice(views, func(a, b int) bool {
+		if !views[a].CreatedAt.Equal(views[b].CreatedAt) {
+			return views[a].CreatedAt.After(views[b].CreatedAt)
+		}
+		// Two tasks can share a timestamp on a coarse clock, and map iteration order is
+		// randomised, so a tie has to break somewhere stable or the list reorders itself
+		// between two-second polls.
+		return views[a].ID.String() > views[b].ID.String()
+	})
+	return views
 }

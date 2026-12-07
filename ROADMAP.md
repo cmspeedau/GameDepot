@@ -133,6 +133,17 @@ configuration, and the desktop can list it through the API.
       cancellation now rides the task context and the dashboard exposes a cancel
       button on running tasks.
 - [x] Dashboard publish flow and task view.
+- [x] Task list at `GET /dashboard/tasks`, on the admin tier, refreshing every two
+      seconds. Every long job redirects to a single task page and nothing linked back, so
+      that page was a dead end and seeing a second running job meant already knowing its
+      id. A stale id now renders the error page with an explanation instead of a bare
+      string.
+- [ ] Task history is not persisted. The registry is in-process and nothing writes the
+      `tasks` table, so a restart clears the list and abandons whatever was running. The
+      list page states this rather than implying durability. Fixing it needs writes on
+      state change, not a migration: the table and its indexes already exist. Integrity
+      and cleanup are also absent from the list by fact, not by omission: they run in
+      `maintenance.Loop`, which never touches the registry.
 
 Exit criteria: a directory becomes a release, an object serves a valid range, and the
 integrity check passes on a fresh publish.

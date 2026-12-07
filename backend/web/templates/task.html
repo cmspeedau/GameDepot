@@ -18,6 +18,9 @@
 <main class="mx-auto max-w-3xl px-6 py-8" hx-get="/dashboard/tasks/{{.Task.ID}}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML">
   <h1 class="text-xl font-semibold mb-2">Task {{.Task.ID}}</h1>
   <p class="text-sm text-zinc-400 mb-2">{{.Task.Kind}} — {{.Task.State}}</p>
+  <!-- The redirect that lands here used to be a dead end: no link out, and the task id
+       was the only thing a browser could go back to. -->
+  <p class="text-sm mb-4"><a href="/dashboard/tasks" class="text-lime-400 hover:text-lime-300">All tasks</a></p>
   <div class="w-full bg-zinc-800 rounded h-2 mb-4">
     <div class="bg-lime-600 h-2 rounded" style="width: {{pct .Task.Progress}}%"></div>
   </div>
