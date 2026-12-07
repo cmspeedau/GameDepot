@@ -48,6 +48,21 @@ the desktop app builds from the Vite output. All met.
 - [x] First-run setup token printed in the log and consumed by `/setup`.
 - [x] Invitations, signup gating, user list, disable and password reset.
 - [x] Session list and revocation.
+- [x] Dashboard role separation. `requireAdmin` now guards every route that changes the
+      instance or reads another person's data, and the nav and home page hide those
+      destinations rather than linking to a 403. This was missing while the phase was
+      marked complete: the nav hid the admin tabs, but all 51 of the routes behind them
+      answered 200 to any signed-in user, so a normal account could delete games, publish
+      releases, disable users and attach store credentials — and `handleRevokeSession`
+      deleted any session id it was handed, letting one user sign another out. A normal
+      user now reaches the home page and their own sessions only, which is deliberately
+      thin: the player-facing library and settings pages replace it rather than being
+      added to the exempt list.
+      `TestLiveDashboardAuthorization` (behind `GAMEDEPOT_LIVE_DB=1`) walks every route
+      as both roles and re-checks the database, so it also proves what was reachable
+      before: with the middleware neutered it reports twelve routes returning 200 to a
+      non-admin. `SECURITY.md` claimed step-up re-authentication for destructive actions;
+      nothing implemented it, and that claim is now removed rather than repeated.
 - [x] Device pairing: code issue, dashboard approval, one-time claim, hashed client
       token.
 - [x] Client list and revocation in the dashboard.

@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cmspeedau/gamedepot/internal/auth"
 	db "github.com/cmspeedau/gamedepot/internal/database/db"
 )
 
@@ -301,4 +304,170 @@ func countRows(ctx context.Context, t *testing.T, pool *pgxpool.Pool, gameID pgt
 		t.Fatalf("count: %v", err)
 	}
 	return n
+}
+
+// TestLiveDashboardAuthorization proves the dashboard enforces the difference between an
+// administrator and a normal user, gated with GAMEDEPOT_LIVE_DB=1.
+//
+// Until 2026-12-07 it did not. The session group carried no admin check at all, so any
+// signed-in user could delete games, publish releases, disable accounts or attach store
+// credentials by posting to URLs the navigation merely hid — and handleRevokeSession
+// deleted whatever session id it was handed, letting one user log another out. No unit test
+// could see this: the check needs the users and sessions tables.
+func TestLiveDashboardAuthorization(t *testing.T) {
+	if os.Getenv("GAMEDEPOT_LIVE_DB") != "1" {
+		t.Skip("set GAMEDEPOT_LIVE_DB=1 and DATABASE_URL to check against a real database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), pool)
+
+	hash, err := auth.HashPassword("correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := uuid.NewString()[:8]
+	type seed struct {
+		id    pgtype.UUID
+		name  string
+		admin bool
+	}
+	seeds := []seed{
+		{pgtype.UUID{Bytes: uuid.New(), Valid: true}, "auth-admin-" + suffix, true},
+		{pgtype.UUID{Bytes: uuid.New(), Valid: true}, "auth-player-" + suffix, false},
+	}
+	for _, u := range seeds {
+		if _, err := s.db.CreateUser(ctx, db.CreateUserParams{
+			ID: u.id, Username: u.name, DisplayName: u.name, PasswordHash: hash, Admin: u.admin,
+		}); err != nil {
+			t.Fatalf("create user %s: %v", u.name, err)
+		}
+	}
+	defer func() {
+		for _, u := range seeds {
+			_, _ = pool.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", u.id)
+			_, _ = pool.Exec(ctx, "DELETE FROM users WHERE id = $1", u.id)
+		}
+	}()
+
+	type login struct {
+		token, csrf string
+		id          uuid.UUID
+	}
+	signIn := func(userID pgtype.UUID) login {
+		tok, err := s.sessions.Create(ctx, uuid.UUID(userID.Bytes), false, "authorization probe")
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+		sess, err := s.sessions.Get(ctx, tok)
+		if err != nil {
+			t.Fatalf("read session: %v", err)
+		}
+		return login{tok, base64.RawURLEncoding.EncodeToString(sess.CSRF), sess.ID}
+	}
+	admin := signIn(seeds[0].id)
+	player := signIn(seeds[1].id)
+
+	router := s.Handler()
+	as := func(method, path string, l login) *httptest.ResponseRecorder {
+		var body *strings.Reader
+		if method == http.MethodPost {
+			body = strings.NewReader("_csrf=" + url.QueryEscape(l.csrf))
+		} else {
+			body = strings.NewReader("")
+		}
+		req := httptest.NewRequest(method, path, body)
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: l.token})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	// The administrator keeps the surface the navigation advertises.
+	for _, path := range []string{"/dashboard", "/dashboard/games", "/dashboard/users",
+		"/dashboard/libraries", "/dashboard/releases", "/dashboard/clients", "/dashboard/sessions"} {
+		if w := as(http.MethodGet, path, admin); w.Code == http.StatusForbidden {
+			t.Errorf("administrator blocked on %s", path)
+		}
+	}
+
+	// A normal user is refused every route that changes the instance or reads someone
+	// else's data, including the ones the nav merely hides.
+	for _, path := range []string{"/dashboard/games", "/dashboard/games/new", "/dashboard/users",
+		"/dashboard/invitations", "/dashboard/clients", "/dashboard/libraries", "/dashboard/releases",
+		"/dashboard/releases/new", "/dashboard/companies", "/dashboard/tags", "/dashboard/collections",
+		"/dashboard/stores"} {
+		if w := as(http.MethodGet, path, player); w.Code != http.StatusForbidden {
+			t.Errorf("GET %s as a non-admin -> %d, want 403", path, w.Code)
+		}
+	}
+
+	// The user's own surface still works: home, and their own session list.
+	for _, path := range []string{"/dashboard", "/dashboard/sessions"} {
+		if w := as(http.MethodGet, path, player); w.Code != http.StatusOK {
+			t.Errorf("GET %s as a normal user -> %d, want 200", path, w.Code)
+		}
+	}
+
+	// The sharpest case: a delete that used to succeed for anyone. Create a game, try to
+	// remove it as the player, and confirm the row is still there.
+	gameID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	if _, err := s.db.CreateGame(ctx, db.CreateGameParams{
+		ID: gameID, Slug: "auth-probe-" + suffix, Name: "Auth Probe " + suffix,
+	}); err != nil {
+		t.Fatalf("create game: %v", err)
+	}
+	defer func() { _, _ = pool.Exec(ctx, "DELETE FROM games WHERE id = $1", gameID) }()
+
+	w := as(http.MethodPost, "/dashboard/games/"+uuid.UUID(gameID.Bytes).String()+"/delete", player)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("non-admin delete -> %d, want 403", w.Code)
+	}
+	var still int
+	if err := pool.QueryRow(ctx, "select count(*) from games where id = $1", gameID).Scan(&still); err != nil {
+		t.Fatalf("count game: %v", err)
+	}
+	if still != 1 {
+		t.Fatal("the non-admin delete removed the game anyway")
+	}
+
+	// Revoking a session is user-facing, so it is not admin-gated — it must be ownership
+	// scoped instead. The player cannot sign the administrator out.
+	w = as(http.MethodPost, "/dashboard/sessions/"+admin.id.String()+"/revoke", player)
+	if w.Code == http.StatusForbidden {
+		t.Error("a user must be able to reach their own revoke route (it should no-op, not 403)")
+	}
+	var adminSessions int
+	if err := pool.QueryRow(ctx, "select count(*) from sessions where user_id = $1", seeds[0].id).Scan(&adminSessions); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if adminSessions == 0 {
+		t.Fatal("the player revoked the administrator's session")
+	}
+
+	// Their own session, however, does go.
+	w = as(http.MethodPost, "/dashboard/sessions/"+player.id.String()+"/revoke", player)
+	if w.Code != http.StatusFound {
+		t.Errorf("self revoke -> %d, want the 302 back to the sessions page", w.Code)
+	}
+	var playerSessions int
+	if err := pool.QueryRow(ctx, "select count(*) from sessions where user_id = $1", seeds[1].id).Scan(&playerSessions); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if playerSessions != 0 {
+		t.Errorf("after revoking, %d of the player's sessions remain, want 0", playerSessions)
+	}
 }

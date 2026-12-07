@@ -14,6 +14,9 @@ UPDATE sessions SET last_seen_at = now() WHERE id = $1;
 -- name: DeleteSession :exec
 DELETE FROM sessions WHERE id = $1;
 
+-- name: DeleteSessionForUser :execrows
+DELETE FROM sessions WHERE id = $1 AND user_id = $2;
+
 -- name: DeleteSessionsForUser :exec
 DELETE FROM sessions WHERE user_id = $1;
 

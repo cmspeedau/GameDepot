@@ -52,14 +52,22 @@ Out of scope:
 - The database stores a SHA-256 hash of the session token, never the token.
 - Every state-changing form carries a CSRF token bound to the session, compared in
   constant time, and rotated on sign-in.
+- Every dashboard route that changes the instance or reads another person's data is behind
+  an administrator check (`requireAdmin` on the route group), enforced in the middleware and
+  not in the navigation. Before this existed the nav merely hid those tabs while every one
+  of them answered 200 to any signed-in user, including `POST /dashboard/games/:id/delete`.
+- A normal user reaches the home page and their own sessions; session revocation is scoped
+  to the caller (`DeleteSessionForUser`), so one account cannot sign another out.
 - Sign-in responses do not reveal whether a username exists. Password verification uses
   Argon2id.
 - Failed sign-ins, setup attempts and pairing claims are rate limited per IP and per
   account.
-- Destructive actions require a recent re-authentication.
 - Responses set `Content-Security-Policy` without inline script, plus
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
   `X-Frame-Options: DENY`.
+
+Not implemented, and previously claimed here in error: step-up re-authentication before a
+destructive action. The controls above are session and role checks only.
 
 ### Client API
 

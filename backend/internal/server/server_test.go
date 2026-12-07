@@ -269,3 +269,85 @@ func TestTaskFragmentRendersCancelOnlyWhenRunning(t *testing.T) {
 		t.Fatal("a finished task must not offer a cancel button")
 	}
 }
+
+// TestAdminOnlyDestinationsAreHiddenFromUsers keeps the chrome honest after the dashboard
+// gained its server-side admin gate. A link that answers 403 is worse than no link, and the
+// gate and the nav must agree — they had already drifted once, with Games sitting outside
+// the IsAdmin block.
+func TestAdminOnlyDestinationsAreHiddenFromUsers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	adminOnly := []string{"/dashboard/games", "/dashboard/releases/new", "/dashboard/releases",
+		"/dashboard/libraries", "/dashboard/users", "/dashboard/clients", "/dashboard/stores",
+		"/dashboard/invitations", "/dashboard/companies", "/dashboard/tags", "/dashboard/collections"}
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "dashboard.html", gin.H{
+		"Title": "Dashboard", "Username": "player", "IsAdmin": false,
+		"StoresEnabled": true, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("home as a user: %v", err)
+	}
+	out := buf.String()
+	for _, path := range adminOnly {
+		if strings.Contains(out, `href="`+path+`"`) {
+			t.Errorf("home page offers %s to a non-admin, which now answers 403", path)
+		}
+	}
+	if !strings.Contains(out, `href="/dashboard/sessions"`) || !strings.Contains(out, "My sessions") {
+		t.Error("a normal user must be offered their own sessions")
+	}
+
+	// The same page for an administrator keeps every card, so the gate cannot quietly
+	// narrow what the owner sees.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "dashboard.html", gin.H{
+		"Title": "Dashboard", "Username": "admin", "IsAdmin": true,
+		"StoresEnabled": true, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("home as an admin: %v", err)
+	}
+	out = buf.String()
+	for _, path := range []string{"/dashboard/games", "/dashboard/releases/new", "/dashboard/libraries",
+		"/dashboard/users", "/dashboard/clients", "/dashboard/stores", "/dashboard/sessions"} {
+		if !strings.Contains(out, `href="`+path+`"`) {
+			t.Errorf("administrator home missing %s", path)
+		}
+	}
+
+	// The nav must agree with the middleware, in both the tab bar and the account dropdown.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "nav", gin.H{
+		"Username": "player", "IsAdmin": false, "StoresEnabled": true, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("nav as a user: %v", err)
+	}
+	out = buf.String()
+	for _, path := range adminOnly {
+		if strings.Contains(out, `href="`+path+`"`) {
+			t.Errorf("nav shows %s to a non-admin", path)
+		}
+	}
+	if !strings.Contains(out, `href="/dashboard/sessions"`) {
+		t.Error("the nav must keep a route to the user's own sessions")
+	}
+	if !strings.Contains(out, `href="/dashboard"`) {
+		t.Error("the nav must keep the dashboard entry")
+	}
+
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "nav", gin.H{
+		"Username": "admin", "IsAdmin": true, "StoresEnabled": true, "CSRF": "token-abc",
+	}); err != nil {
+		t.Fatalf("nav as an admin: %v", err)
+	}
+	out = buf.String()
+	for _, path := range []string{"/dashboard/games", "/dashboard/releases", "/dashboard/releases/new",
+		"/dashboard/libraries", "/dashboard/users", "/dashboard/clients", "/dashboard/stores",
+		"/dashboard/sessions"} {
+		if !strings.Contains(out, `href="`+path+`"`) {
+			t.Errorf("administrator nav missing %s", path)
+		}
+	}
+}

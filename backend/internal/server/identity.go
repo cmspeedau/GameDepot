@@ -40,6 +40,36 @@ func (s *Server) requireSessionMiddleware() gin.HandlerFunc {
 	}
 }
 
+// requireAdmin guards the dashboard routes that change the instance as a whole or read
+// another person's data. The session middleware has already proved a live session exists;
+// this only decides whether it belongs to an administrator.
+//
+// Everything a normal user may reach stays outside it, and that list is deliberately short:
+// the home page and the caller's own sessions. The player-facing library and settings pages
+// are not exempt because they do not exist yet — the pages a user can open today are admin
+// editors, so exposing them would offer destructive controls, not a product surface.
+func (s *Server) requireAdmin() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		v, ok := c.Get("session")
+		if !ok {
+			c.Redirect(http.StatusFound, "/signin")
+			c.Abort()
+			return
+		}
+		sess := v.(*auth.Session)
+		user, err := s.db.GetUserByID(c.Request.Context(), pgtype.UUID{Bytes: sess.UserID, Valid: true})
+		if err != nil || !user.Admin {
+			c.String(http.StatusForbidden, "administrator access required")
+			c.Abort()
+			return
+		}
+		// Handlers and the template layer both want this; caching it here saves a second
+		// read per request.
+		c.Set("user", user)
+		c.Next()
+	}
+}
+
 func (s *Server) csrfProtect() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead || c.Request.Method == http.MethodOptions {
@@ -285,7 +315,22 @@ func (s *Server) handleRevokeSession(c *gin.Context) {
 		c.String(400, "bad id")
 		return
 	}
-	_ = s.db.DeleteSession(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
+	sess := c.MustGet("session").(*auth.Session)
+	// Scoped to the caller: the delete used to take any session id, so one signed-in user
+	// could log out another — including an admin — by guessing the uuid. A row count of
+	// zero is reported as such rather than as a successful revoke.
+	rows, err := s.db.DeleteSessionForUser(c.Request.Context(), db.DeleteSessionForUserParams{
+		ID:     pgtype.UUID{Bytes: id, Valid: true},
+		UserID: pgtype.UUID{Bytes: sess.UserID, Valid: true},
+	})
+	if err != nil {
+		c.String(500, "revoke failed")
+		return
+	}
+	if rows == 0 {
+		c.Redirect(http.StatusFound, "/dashboard/sessions?flash=session+not+found")
+		return
+	}
 	c.Redirect(http.StatusFound, "/dashboard/sessions?flash=revoked")
 }
 
