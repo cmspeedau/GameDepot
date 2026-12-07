@@ -990,14 +990,24 @@ func (c *Client) OwnedAssets(ctx context.Context, platform string) ([]OwnedAsset
 	if err != nil {
 		return nil, err
 	}
-	var parsed struct {
+	// This endpoint answers with a bare array, not an object. Declaring it as
+	// {elements: [...]} failed the decode on a real account and threw away 729 KB of
+	// exactly the mapping the install name resolution needs, after which the assets
+	// query went out with an item id in the app segment and Epic answered
+	// "not_entitled". Epic's response shapes vary per endpoint, so both forms are
+	// accepted rather than guessed at: array first, wrapped second.
+	var asArray []OwnedAsset
+	if err := json.Unmarshal(body, &asArray); err == nil {
+		return asArray, nil
+	}
+	var wrapped struct {
 		Elements []OwnedAsset `json:"elements"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := json.Unmarshal(body, &wrapped); err != nil {
 		return nil, fmt.Errorf("epic: owned assets response was not readable: %w (%d bytes, %s)",
 			err, len(body), store.ResponseShape(body))
 	}
-	return parsed.Elements, nil
+	return wrapped.Elements, nil
 }
 
 // assetLookup performs one launcher-assets request. A 404 is nil, nil: no build for that
@@ -1023,6 +1033,13 @@ func (c *Client) assetLookup(ctx context.Context, endpoint string) (*AssetInfo, 
 		return nil, errors.New("epic: launcher assets response unreadable")
 	}
 	if resp.StatusCode != http.StatusOK {
+		// The full request is the diagnosis. A not_entitled refusal means one of the
+		// five path segments is not the triple Epic holds for this account, and without
+		// the URL there is no way to tell which. The endpoint carries no credential: the
+		// token is a header, and item ids and app names are public store identifiers.
+		slog.WarnContext(ctx, "epic: launcher assets request refused",
+			"status", resp.StatusCode, "endpoint", endpoint,
+			"err", epicError(resp.StatusCode, body))
 		return nil, epicError(resp.StatusCode, body)
 	}
 	var parsed struct {
@@ -1101,6 +1118,26 @@ func (c *Client) resolveAppName(ctx context.Context, platform, namespace, catalo
 		if a.Namespace == namespace && a.CatalogItemID == catalogItemID && strings.TrimSpace(a.AppName) != "" {
 			return strings.TrimSpace(a.AppName), "owned assets"
 		}
+	}
+	// Nothing matched. Whether that is because this namespace is absent from the asset
+	// list, or present under a different catalog item id, decides the next change, and
+	// the two are indistinguishable from the outside. App names and item ids are product
+	// identifiers that appear in store URLs, not credentials, so naming them here is
+	// what turns the following step from a guess into a reading.
+	if len(assets) > 0 {
+		var same []string
+		namespaces := map[string]bool{}
+		for _, a := range assets {
+			namespaces[a.Namespace] = true
+			if a.Namespace == namespace && len(same) < 10 {
+				same = append(same, fmt.Sprintf("%s=%s", a.AppName, a.CatalogItemID))
+			}
+		}
+		slog.WarnContext(ctx, "epic: no owned asset matched the requested item",
+			"namespace", namespace, "item", catalogItemID,
+			"assets", len(assets), "asset_namespaces", len(namespaces),
+			"namespace_present", namespaces[namespace],
+			"candidates_for_namespace", strings.Join(same, " "))
 	}
 	records, err := c.libraryRecords(ctx)
 	if err == nil {

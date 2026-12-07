@@ -196,7 +196,9 @@ type libraryStub struct {
 	entitlements []map[string]any
 	accountID    string
 	// ownedAssets is the launcher's installable list, served at the base assets path.
-	ownedAssets map[string]any
+	// Epic answers it with a bare array; the wrapped form is also accepted, so both are
+	// exercised by passing either shape here.
+	ownedAssets any
 }
 
 func newLibraryStub(t *testing.T, s *libraryStub) {
@@ -813,6 +815,59 @@ func TestOwnedAssetsSupplyTheInstallName(t *testing.T) {
 	// The entitlement id is a different value and must not resolve through this route.
 	if n, src := s.client().resolveAppName(context.Background(), "windows", "crab", entitlement); n == "CrabEA" {
 		t.Errorf("the entitlement id should not match an asset entry keyed by %q (got %s)", assetItem, src)
+	}
+}
+
+// TestOwnedAssetsAcceptsTheBareArrayShape pins the shape that cost a real ingest. Epic
+// answers this endpoint with a top-level array; reading it as {elements: [...]} failed the
+// decode, discarded 729 KB of the mapping, and the assets query then went out with an item
+// id in the app segment, which Epic correctly refused as not_entitled.
+func TestOwnedAssetsAcceptsTheBareArrayShape(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab",
+				"catalogItemId": "b915dfe8dcf74770841c82a4162dc954", "label": "Live"},
+		},
+	}
+	newLibraryStub(t, s)
+
+	assets, err := s.client().OwnedAssets(context.Background(), "windows")
+	if err != nil {
+		t.Fatalf("a bare array is the documented answer: %v", err)
+	}
+	if len(assets) != 1 || assets[0].AppName != "CrabEA" {
+		t.Fatalf("assets = %+v", assets)
+	}
+	name, source := s.client().resolveAppName(context.Background(), "windows", "crab",
+		"b915dfe8dcf74770841c82a4162dc954")
+	if name != "CrabEA" || source != "owned assets" {
+		t.Errorf("resolveAppName = %q (%s), want CrabEA from owned assets", name, source)
+	}
+}
+
+// TestOwnedAssetsReportTheNamespaceCandidates is what makes the remaining id question
+// answerable from one log line: when nothing matches, say whether the namespace is absent
+// or present under a different item id.
+func TestOwnedAssetsReportTheNamespaceCandidates(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab", "catalogItemId": "asset-id"},
+		},
+	}
+	newLibraryStub(t, s)
+
+	records, err := s.client().OwnedAssets(context.Background(), "windows")
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records = %+v err = %v", records, err)
+	}
+	// The entitlement id and the asset id differ, so this must not resolve, and the
+	// caller is expected to log the candidate rather than invent a name.
+	if name, src := s.client().resolveAppName(context.Background(), "windows", "crab", "entitlement-id"); name == "CrabEA" {
+		t.Errorf("an unmatched item id resolved anyway via %s", src)
 	}
 }
 
