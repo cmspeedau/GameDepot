@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cmspeedau/gamedepot/internal/store"
@@ -214,6 +215,48 @@ func TestAcquireWritesVerifiedTree(t *testing.T) {
 	}
 	if len(result.Launches) != 1 || result.Launches[0].Exe != "Game.exe" {
 		t.Fatalf("launches = %+v, want only the Game-typed entry", result.Launches)
+	}
+}
+
+// TestAcquireReportsEachFileAsItCompletes is what lets the task page show a live list of
+// files instead of one bar. The callback is optional and every other test here runs
+// without it, which is the proof of that.
+func TestAcquireReportsEachFileAsItCompletes(t *testing.T) {
+	s := newStubContent(t)
+	s.happyProduct()
+
+	var mu sync.Mutex
+	reported := map[string]int64{}
+	_, err := s.client().acquire(context.Background(), product, "", store.AcquireOptions{
+		StagingDir: t.TempDir(),
+		OnFile: func(path string, size int64) {
+			mu.Lock()
+			defer mu.Unlock()
+			reported[path] = size
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 2 {
+		t.Fatalf("reported %d files, want 2: %v", len(reported), reported)
+	}
+	// Paths arrive relative to the version directory with forward slashes, so the
+	// manifest's backslash form must already be normalised here. Note that the launch
+	// document is fetched separately and is not one of these: the two are the chunked
+	// depot files, exactly the set Result.Files counts.
+	if size, ok := reported["Game/Data/save.bin"]; !ok {
+		t.Errorf("no report for Game/Data/save.bin, got %v", reported)
+	} else if size != int64(len("payload")) {
+		t.Errorf("save.bin size = %d, want %d", size, len("payload"))
+	}
+	if _, ok := reported["goggame-1711765822.info.json"]; !ok {
+		t.Errorf("no report for the depot manifest's second file, got %v", reported)
+	}
+	for path := range reported {
+		if strings.HasPrefix(path, "/") || strings.Contains(path, "\\") {
+			t.Errorf("reported path %q is not a relative forward-slash path", path)
+		}
 	}
 }
 

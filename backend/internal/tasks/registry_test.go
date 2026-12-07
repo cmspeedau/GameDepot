@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -317,5 +318,68 @@ func TestTaskFailureIsLogged(t *testing.T) {
 		case <-deadline:
 			t.Fatal("a failed task logged nothing")
 		}
+	}
+}
+
+func TestRecordFileKeepsCountAndABoundedTail(t *testing.T) {
+	task := &Task{ID: uuid.New(), Kind: "ingest"}
+	const total = fileTail*3 + 7
+	for i := 0; i < total; i++ {
+		task.RecordFile("dir/file"+strconv.Itoa(i), int64(i))
+	}
+	v := task.View()
+	if v.FilesDone != total {
+		t.Errorf("FilesDone = %d, want the exact count %d", v.FilesDone, total)
+	}
+	if len(v.Recent) != fileTail {
+		t.Fatalf("Recent = %d entries, want the tail bound %d", len(v.Recent), fileTail)
+	}
+	// The tail must hold the newest names, not the first ones.
+	if v.Recent[len(v.Recent)-1].Path != "dir/file"+strconv.Itoa(total-1) {
+		t.Errorf("newest entry = %q, want file %d", v.Recent[len(v.Recent)-1].Path, total-1)
+	}
+	if v.Recent[0].Path != "dir/file"+strconv.Itoa(total-fileTail) {
+		t.Errorf("oldest kept entry = %q, want file %d", v.Recent[0].Path, total-fileTail)
+	}
+	var wantBytes int64
+	for i := 0; i < total; i++ {
+		wantBytes += int64(i)
+	}
+	if v.BytesDone != wantBytes {
+		t.Errorf("BytesDone = %d, want %d (every file, not just the tail)", v.BytesDone, wantBytes)
+	}
+}
+
+// TestViewRecentIsACopy guards the page against handing out the live slice: it renders
+// while workers keep completing files.
+func TestViewRecentIsACopy(t *testing.T) {
+	task := &Task{ID: uuid.New()}
+	task.RecordFile("a", 1)
+	before := task.View()
+	task.RecordFile("b", 2)
+	if len(before.Recent) != 1 {
+		t.Errorf("an earlier View changed to %d entries", len(before.Recent))
+	}
+	if got := task.View(); len(got.Recent) != 2 {
+		t.Errorf("Recent = %d, want 2 after the second file", len(got.Recent))
+	}
+}
+
+func TestRecordFileIsSafeUnderConcurrency(t *testing.T) {
+	task := &Task{ID: uuid.New()}
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for j := 0; j < 40; j++ {
+				task.RecordFile("f", 1)
+				_ = task.View()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := task.View().FilesDone; got != 32*40 {
+		t.Errorf("FilesDone = %d, want %d", got, 32*40)
 	}
 }

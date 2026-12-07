@@ -43,6 +43,11 @@ type AcquireOptions struct {
 	StagingDir string
 	// OnProgress reports bytes written so far and the total, when known.
 	OnProgress func(done, total int64)
+	// OnFile reports each depot file once it is complete and renamed into place, with
+	// its path relative to the version directory and its size in bytes. It is what lets
+	// a download show progress as files rather than as one bar; a provider that writes
+	// files some other way may leave it nil, and the caller must tolerate that.
+	OnFile func(path string, size int64)
 }
 
 // Result describes files placed in a staging directory. Paths are relative to Dir and

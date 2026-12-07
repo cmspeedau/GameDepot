@@ -331,6 +331,29 @@ func (s *Server) handlePublishSubmit(c *gin.Context) {
 
 // ---------- tasks ----------
 
+// eta estimates what is left from the byte progress and the time spent getting there.
+// It stays empty whenever there is nothing honest to say: the task is not running, no
+// bytes have landed yet, or it is finished. The estimate is an average over the whole
+// run, so a title whose big files come last will read optimistic early and a throttled
+// provider will read behind; it is a guide, not a promise.
+func eta(v tasks.View) string {
+	if v.State != tasks.StateRunning || v.Progress <= 0 || v.Progress >= 1 {
+		return ""
+	}
+	elapsed := time.Since(v.CreatedAt)
+	if elapsed <= 0 {
+		return ""
+	}
+	left := time.Duration(float64(elapsed)/v.Progress - float64(elapsed))
+	// Under a minute gets its own words. humanDuration prints sub-minute spans as
+	// "0 min", which is a deliberate choice for playtime but reads as nonsense for a
+	// countdown, and this function is not the place to change that decision.
+	if left < time.Minute {
+		return "under a minute left"
+	}
+	return humanDuration(int64(left.Seconds())) + " left"
+}
+
 // taskRow is one line of the task list, formatted so the template does no arithmetic.
 type taskRow struct {
 	ID      string
@@ -341,6 +364,8 @@ type taskRow struct {
 	Done    bool
 	Failed  bool
 	Pct     int
+	Eta     string
+	Files   int
 	Updated string
 	Ago     string
 }
@@ -365,6 +390,8 @@ func (s *Server) handleTasksPage(c *gin.Context) {
 			Done:    v.State == tasks.StateDone,
 			Failed:  v.State == tasks.StateFailed,
 			Pct:     int(v.Progress * 100),
+			Eta:     eta(v),
+			Files:   v.FilesDone,
 			Updated: when(stamp),
 			Ago:     ago(stamp),
 		})
@@ -409,7 +436,12 @@ func (s *Server) handleTaskPage(c *gin.Context) {
 		return
 	}
 	view := task.View()
-	data := gin.H{"Title": "Task", "Task": view, "Running": view.State == tasks.StateRunning}
+	data := gin.H{
+		"Title":   "Task",
+		"Task":    view,
+		"Running": view.State == tasks.StateRunning,
+		"Eta":     eta(view),
+	}
 	if c.GetHeader("HX-Request") == "true" {
 		// The page polls every two seconds, so only the task body changes.
 		s.render(c, "task_body", data)

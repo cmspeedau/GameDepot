@@ -35,7 +35,8 @@
   <table class="w-full text-sm">
     <thead><tr class="text-left text-zinc-400">
       <th class="py-2 px-3">Kind</th><th class="px-3">Target</th><th class="px-3">State</th>
-      <th class="px-3 w-40">Progress</th><th class="px-3">Updated</th>
+      <th class="px-3 w-40">Progress</th><th class="px-3 text-right">Files</th>
+      <th class="px-3">Remaining</th><th class="px-3">Updated</th>
     </tr></thead>
     <tbody>
       {{range .Tasks}}
@@ -55,6 +56,8 @@
             <div class="h-2 rounded bg-lime-600" style="width: {{.Pct}}%"></div>
           </div>
         </td>
+        <td class="px-3 text-right font-mono text-xs text-zinc-400">{{if .Files}}{{.Files}}{{else}}<span class="text-zinc-600">-</span>{{end}}</td>
+        <td class="px-3 text-xs text-zinc-400">{{if .Eta}}{{.Eta}}{{else}}<span class="text-zinc-600">-</span>{{end}}</td>
         <td class="px-3 text-xs text-zinc-400" title="{{.Updated}}">{{.Ago}}</td>
       </tr>
       {{end}}

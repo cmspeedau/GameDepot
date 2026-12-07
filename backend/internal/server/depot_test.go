@@ -367,3 +367,98 @@ func TestTaskPollingStopsWhenThereIsNothingLeftToPoll(t *testing.T) {
 		}
 	}
 }
+
+func TestEtaReadsTheProgress(t *testing.T) {
+	running := func(p float64, age time.Duration) tasks.View {
+		return tasks.View{State: tasks.StateRunning, Progress: p, CreatedAt: time.Now().Add(-age)}
+	}
+	if got := eta(running(0.5, 10*time.Minute)); got != "10 min left" {
+		t.Errorf("half done in 10 min = %q, want %q", got, "10 min left")
+	}
+	if got := eta(running(0.25, 2*time.Minute)); got != "6 min left" {
+		t.Errorf("quarter done in 2 min = %q, want %q", got, "6 min left")
+	}
+	// A countdown must not print "0 min left", which is what the playtime formatter
+	// deliberately does for sub-minute spans.
+	if got := eta(running(0.999, 10*time.Minute)); got != "under a minute left" {
+		t.Errorf("nearly finished = %q, want %q", got, "under a minute left")
+	}
+	for name, v := range map[string]tasks.View{
+		"no progress yet": {State: tasks.StateRunning, Progress: 0, CreatedAt: time.Now()},
+		"finished":        {State: tasks.StateDone, Progress: 1, CreatedAt: time.Now()},
+		"failed":          {State: tasks.StateFailed, Progress: 0.4, CreatedAt: time.Now()},
+		"queued":          {State: tasks.StateQueued, Progress: 0.1, CreatedAt: time.Now()},
+	} {
+		if got := eta(v); got != "" {
+			t.Errorf("eta(%s) = %q, want empty rather than a guess", name, got)
+		}
+	}
+}
+
+func TestTaskPageShowsFilesAndEta(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	view := tasks.View{
+		ID: uuid.New(), Kind: "ingest", State: tasks.StateRunning, Progress: 0.5,
+		// Half done after ten minutes, so the estimate has something real to divide.
+		CreatedAt: time.Now().Add(-10 * time.Minute),
+		FilesDone: 745, BytesDone: 1 << 30,
+		Recent: []tasks.CompletedFile{
+			{Path: "Timberborn_Data/Resources/tuanche.dat", Size: 1048576},
+			{Path: "Timberborn.exe", Size: 3200},
+		},
+	}
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "task.html", gin.H{
+		"Title": "Task", "CSRF": "t", "Running": true, "Eta": eta(view), "Task": view,
+	}); err != nil {
+		t.Fatalf("task page: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Files downloaded", "Timberborn.exe", "tuanche.dat", "1 MB", "3 kB",
+		"745 file(s) complete", "estimated 10 min left",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("task page missing %q", want)
+		}
+	}
+	// The tail is not the whole tree, and the page must not imply it is.
+	if !strings.Contains(out, "rolling tail") {
+		t.Error("the file list must say it is a tail, not the full tree")
+	}
+}
+
+func TestTasksListShowsFilesAndRemaining(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	rows := []taskRow{{
+		ID: uuid.NewString(), Kind: "ingest", Target: "gog:1711765822:windows",
+		State: "running", Running: true, Pct: 50, Eta: "10 min left", Files: 745,
+		Updated: "7 Dec 2026, 19:53", Ago: "just now",
+	}}
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "tasks.html", gin.H{
+		"Title": "Tasks", "Tasks": rows, "CSRF": "t",
+	}); err != nil {
+		t.Fatalf("tasks list: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{"Files", "Remaining", "745", "10 min left"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("task list missing %q", want)
+		}
+	}
+	// A finished or unreported task shows a dash, never a zero that reads as no files.
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "tasks.html", gin.H{
+		"Title": "Tasks", "Tasks": []taskRow{{ID: "x", Kind: "publish", State: "done", Done: true, Pct: 100}},
+	}); err != nil {
+		t.Fatalf("done task row: %v", err)
+	}
+	if strings.Contains(buf.String(), ">0<") {
+		t.Error("a task with no file reports must show a dash, not 0")
+	}
+}

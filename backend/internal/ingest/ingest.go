@@ -43,6 +43,9 @@ type Options struct {
 	PublisherID pgtype.UUID
 	// Progress receives (done, total) bytes during acquisition and chunking.
 	Progress func(done, total int64)
+	// OnFile receives each depot file as the provider completes it, so a long download
+	// can be shown as files rather than only as a byte total.
+	OnFile func(path string, size int64)
 	// Note overrides the stored title or forces a re-ingest past the up-to-date check.
 	Force bool
 }
@@ -146,6 +149,7 @@ func (s *Service) Run(ctx context.Context, p store.Provider, opts Options) (Resu
 		Language:   opts.Language,
 		StagingDir: dir,
 		OnProgress: opts.Progress,
+		OnFile:     opts.OnFile,
 	})
 	if err != nil {
 		return out, err

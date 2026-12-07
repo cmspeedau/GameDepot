@@ -138,6 +138,13 @@ configuration, and the desktop can list it through the API.
       that page was a dead end and seeing a second running job meant already knowing its
       id. A stale id now renders the error page with an explanation instead of a bare
       string.
+- [x] The task page lists the files that have landed and estimates what remains; the list
+      page carries the same estimate in a Remaining column. Providers report each file as
+      it is renamed into place through `AcquireOptions.OnFile`, which GOG calls and Epic
+      does not, so an Epic ingest still shows only the byte bar. The page says "No
+      completed files reported yet" rather than leaving a gap that reads as a stalled
+      download. The name list is a rolling tail of the newest 60 completions; the file
+      count and byte total stay exact.
 - [ ] Task history is not persisted. The registry is in-process and nothing writes the
       `tasks` table, so a restart clears the list and abandons whatever was running. The
       list page states this rather than implying durability. Fixing it needs writes on

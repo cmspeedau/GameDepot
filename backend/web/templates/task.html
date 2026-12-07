@@ -25,9 +25,32 @@
   <!-- The redirect that lands here used to be a dead end: no link out, and the task id
        was the only thing a browser could go back to. -->
   <p class="text-sm mb-4"><a href="/dashboard/tasks" class="text-lime-400 hover:text-lime-300">All tasks</a></p>
-  <div class="w-full bg-zinc-800 rounded h-2 mb-4">
+  <div class="w-full bg-zinc-800 rounded h-2 mb-2">
     <div class="bg-lime-600 h-2 rounded" style="width: {{pct .Task.Progress}}%"></div>
   </div>
+  <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-zinc-500 mb-4">
+    <span>{{.Task.FilesDone}} file(s) complete</span>
+    <span>{{bytes .Task.BytesDone}} written</span>
+    {{if .Eta}}<span class="text-zinc-400">estimated {{.Eta}} at the average rate so far</span>{{end}}
+  </div>
+  {{if .Task.Recent}}
+  <div class="mb-4">
+    <p class="text-[10.5px] font-bold uppercase tracking-wider text-zinc-500 mb-1">Files downloaded</p>
+    <ul class="divide-y divide-zinc-800 rounded border border-zinc-800 font-mono text-xs">
+      {{range .Task.Recent}}
+      <li class="flex items-baseline justify-between gap-3 px-2 py-1">
+        <span class="min-w-0 truncate text-zinc-300">{{.Path}}</span>
+        <span class="shrink-0 text-zinc-500">{{bytes .Size}}</span>
+      </li>
+      {{end}}
+    </ul>
+    <p class="text-[11px] text-zinc-600 mt-1">
+      A rolling tail of the newest completions, not the whole tree — the count above is exact.
+    </p>
+  </div>
+  {{else if .Running}}
+  <p class="text-xs text-zinc-600 mb-4">No completed files reported yet.</p>
+  {{end}}
   <pre class="text-xs text-zinc-300 whitespace-pre-wrap bg-zinc-900 rounded p-3">{{.Task.Log}}</pre>
   {{if .Task.Error}}<p class="text-red-400 text-sm mt-2">{{.Task.Error}}</p>{{end}}
   {{if .Running}}<form method="post" action="/dashboard/tasks/{{.Task.ID}}/cancel" class="mt-4">

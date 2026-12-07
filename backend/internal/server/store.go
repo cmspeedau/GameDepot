@@ -468,6 +468,9 @@ func (s *Server) handleEpicIngest(c *gin.Context) {
 						t.SetProgress(float64(done) / float64(total))
 					}
 				},
+				OnFile: func(path string, size int64) {
+					t.RecordFile(path, size)
+				},
 			})
 			if err != nil {
 				if errors.Is(err, store.ErrReauth) {
@@ -586,6 +589,9 @@ func (s *Server) handleGogIngest(c *gin.Context) {
 					if total > 0 {
 						t.SetProgress(float64(done) / float64(total))
 					}
+				},
+				OnFile: func(path string, size int64) {
+					t.RecordFile(path, size)
 				},
 			})
 			if err != nil {

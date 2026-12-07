@@ -19,6 +19,17 @@ const (
 	StateFailed  State = "failed"
 )
 
+// fileTail bounds what a task remembers about completed files. A 40 GB title has tens of
+// thousands of them, and a page that polls every two seconds must not grow without limit
+// or render a list nobody reads. The count and byte total stay exact; the names are the
+// most recent arrivals.
+const fileTail = 60
+
+type CompletedFile struct {
+	Path string
+	Size int64
+}
+
 type Task struct {
 	ID        uuid.UUID
 	Kind      string
@@ -31,8 +42,27 @@ type Task struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 
+	filesDone int
+	bytesDone int64
+	recent    []CompletedFile
+
 	mu     sync.Mutex
 	cancel context.CancelFunc
+}
+
+// RecordFile notes one completed file. Providers call it as each file is renamed into
+// place, so the task page can show what has actually landed rather than a bare bar.
+func (t *Task) RecordFile(path string, size int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.filesDone++
+	t.bytesDone += size
+	t.recent = append(t.recent, CompletedFile{Path: path, Size: size})
+	if len(t.recent) > fileTail {
+		// Keep the newest entries; the page shows progress, not an archive.
+		t.recent = append([]CompletedFile(nil), t.recent[len(t.recent)-fileTail:]...)
+	}
+	t.UpdatedAt = time.Now()
 }
 
 func (t *Task) SetProgress(p float64) {
@@ -88,6 +118,9 @@ type View struct {
 	Progress  float64
 	Log       string
 	Error     string
+	FilesDone int
+	BytesDone int64
+	Recent    []CompletedFile
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -95,6 +128,8 @@ type View struct {
 func (t *Task) View() View {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// Copied, not handed out: the caller renders while workers keep appending.
+	recent := append([]CompletedFile(nil), t.recent...)
 	return View{
 		ID:        t.ID,
 		Kind:      t.Kind,
@@ -103,6 +138,9 @@ func (t *Task) View() View {
 		Progress:  t.Progress,
 		Log:       t.Log,
 		Error:     t.Error,
+		FilesDone: t.filesDone,
+		BytesDone: t.bytesDone,
+		Recent:    recent,
 		CreatedAt: t.CreatedAt,
 		UpdatedAt: t.UpdatedAt,
 	}

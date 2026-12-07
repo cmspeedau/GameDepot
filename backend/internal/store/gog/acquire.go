@@ -357,6 +357,11 @@ func (c *Client) acquire(ctx context.Context, productID, buildID string, opts st
 			}
 			total += n
 			written++
+			// Reported under the lock, so completion order matches the order the
+			// caller sees in progress. f.Path is already relative to versionDir.
+			if opts.OnFile != nil {
+				opts.OnFile(f.Path, n)
+			}
 			if opts.OnProgress != nil {
 				opts.OnProgress(total, declaredTotal(downloadable))
 			}
