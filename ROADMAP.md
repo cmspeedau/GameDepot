@@ -413,8 +413,10 @@ What ships, and in what shape. Decided 2026-12-06.
   templates are written and unit-tested but unproven on real hosts.
 - **The dashboard has two audiences now.** A normal account reaches
   `GET /dashboard/library` (what the instance holds, which of *their* devices
-  installed it, their playtime and save slots), `GET /dashboard/my-saves` (slots and
-  version counts, read-only because a restore writes files onto a device) and
+  installed it, their playtime and save slots), `GET /dashboard/activity` (their
+  recent play, saves and installs, merged from three tables in the handler),
+  `GET /dashboard/my-saves` (slots, version counts, and the head version's file
+  count and size — read-only because a restore writes files onto a device) and
   `GET /dashboard/settings` (display name, own password change, own paired devices,
   a link to their own sessions). Covers reach a session through
   `GET /dashboard/objects/:id`, reusing the device API's handler: until then the
@@ -425,6 +427,22 @@ What ships, and in what shape. Decided 2026-12-06.
   account, so an old browser cannot keep a valid cookie against a rotated secret;
   retiring a device uses `RevokeClientForUser`, because the unscoped
   `RevokeClient` would let any account unpair someone else's machine.
+- **One palette across all three surfaces, and it is the mock's.** The dashboard, the
+  desktop client and `~/Desktop/gamedepot-web-ui-mock` had drifted into three looks —
+  the dashboard on Tailwind's zinc and lime, the mock on a hand-picked slate plus
+  `#cff116`, and the client on the mock's lime with Steam's greys. The mock's tokens are
+  now canonical: the dashboard redefines the zinc and lime steps in
+  `web/static/input.css` under `@theme`, and the client declares the same values as
+  `--gd-*` custom properties in `App.vue`. Redefining the steps rather than rewriting
+  classes is deliberate — 24 templates were already written against them. Two things the
+  steps could not carry: lime buttons needed `text-zinc-950` because the mock puts
+  near-black on bright lime, and the nav's own `<style>` block hardcoded Steam blue for
+  the active tab, which no palette override could reach.
+- **The nav follows the mock's two tiers.** Library, Cloud saves and Activity sit on the
+  global row for every account; the instance pages moved to a second tier that renders
+  only for administrators, and the account menu separates *This account* from *Instance*
+  the way the mock does. The brand links to `/dashboard` so a player keeps a route home —
+  the nav test caught that the first cut had taken it away.
 - **The cache node lands after v1**, not with it.
 
 ## Version 2
