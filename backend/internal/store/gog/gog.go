@@ -11,6 +11,10 @@
 //   - Several content endpoints are zlib-compressed with no Content-Encoding header.
 //   - Chunk URLs must be signed per product by the secure_link endpoint; the older
 //     direct /manifests and /chunks paths 404.
+//   - secure_link signs some parameters as JSON numbers (a timestamp arrives unquoted),
+//     so endpoint decoding accepts any scalar and keeps its literal text. A strict
+//     map[string]string rejects the whole response and the ingest dies before a byte is
+//     downloaded.
 package gog
 
 import (

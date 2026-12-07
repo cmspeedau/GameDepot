@@ -477,6 +477,58 @@ func TestSecureLinksNamesTheDecodeFailure(t *testing.T) {
 // TestSecureLinksDoesNotQuoteTheBody guards the reason the body is never echoed: a
 // secure link response is a list of signed download URLs, and a signed URL in a log is
 // a credential that grants a download.
+// TestSecureLinksAcceptsNumericParameters reproduces the payload that broke a real
+// ingest: GOG signed a timestamp as a JSON number, and a strict map[string]string
+// rejected the whole response.
+func TestSecureLinksAcceptsNumericParameters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"urls":[{"endpoint_name":"cdn","url_format":"https://cdn.example/{path}?sig={signature}&ts={timestamp}","parameters":{"path":"","signature":"abc123","timestamp":1764000000},"priority":1}]}`))
+	}))
+	defer srv.Close()
+	c := NewClient(Config{ContentSystemURL: srv.URL, HTTPClient: srv.Client()}, Tokens{AccessToken: "t"})
+	out, err := c.SecureLinks(context.Background(), product)
+	if err != nil {
+		t.Fatalf("a signed timestamp must decode: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("endpoints = %+v", out)
+	}
+	if got := out[0].Parameters["timestamp"]; got != "1764000000" {
+		t.Errorf("timestamp = %q, want the literal 1764000000", got)
+	}
+	// The substitution is the point: the number has to reach the URL unchanged.
+	url := BuildChunkURL(out[0], "a1/b2/a1b2c3")
+	for _, want := range []string{"ts=1764000000", "sig=abc123", "a1/b2/a1b2c3"} {
+		if !strings.Contains(url, want) {
+			t.Errorf("built url %q missing %q", url, want)
+		}
+	}
+}
+
+func TestParameterText(t *testing.T) {
+	cases := []struct {
+		name     string
+		json     string
+		want     string
+		wantKeep bool
+	}{
+		{"string", `"abc"`, "abc", true},
+		{"string with escape", `"a\/b"`, "a/b", true},
+		{"integer", `1764000000`, "1764000000", true},
+		{"float keeps its spelling", `1.50`, "1.50", true},
+		{"bool", `true`, "true", true},
+		{"null is dropped", `null`, "", false},
+		{"empty is dropped", ``, "", false},
+	}
+	for _, tc := range cases {
+		got, ok := parameterText(json.RawMessage(tc.json))
+		if ok != tc.wantKeep || got != tc.want {
+			t.Errorf("parameterText(%s %q) = (%q,%v), want (%q,%v)", tc.name, tc.json, got, ok, tc.want, tc.wantKeep)
+		}
+	}
+}
+
 func TestSecureLinksDoesNotQuoteTheBody(t *testing.T) {
 	const signed = "https://cdn.example/chunks?signature=SECRET123&timestamp=99"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

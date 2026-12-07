@@ -148,6 +148,57 @@ type SecureEndpoint struct {
 	FallbackOnly bool              `json:"fallback_only"`
 }
 
+// UnmarshalJSON decodes a secure-link endpoint tolerantly.
+//
+// GOG sends parameter values as JSON numbers as well as strings. This was measured, not
+// assumed: a real ingest failed with "cannot unmarshal number into Go struct field
+// SecureEndpoint.urls.parameters of type string". The values are only ever substituted
+// into a URL template, so their text form is what matters, and a number keeps its exact
+// JSON spelling rather than a reformatted one, because it is part of a signature.
+//
+// A null value is dropped rather than sent, matching the launcher, which skips absent
+// parameters instead of substituting the word "null".
+func (e *SecureEndpoint) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		EndpointName string                     `json:"endpoint_name"`
+		URLFormat    string                     `json:"url_format"`
+		Parameters   map[string]json.RawMessage `json:"parameters"`
+		Priority     int                        `json:"priority"`
+		FallbackOnly bool                       `json:"fallback_only"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	e.EndpointName = raw.EndpointName
+	e.URLFormat = raw.URLFormat
+	e.Priority = raw.Priority
+	e.FallbackOnly = raw.FallbackOnly
+	e.Parameters = make(map[string]string, len(raw.Parameters))
+	for name, value := range raw.Parameters {
+		text, ok := parameterText(value)
+		if !ok {
+			continue
+		}
+		e.Parameters[name] = text
+	}
+	return nil
+}
+
+// parameterText renders one decoded value for substitution. Strings keep their decoded
+// form, so an escaped character survives; anything else JSON has to be a scalar, and a
+// scalar's literal is already what the CDN was signed with.
+func parameterText(value json.RawMessage) (string, bool) {
+	trimmed := strings.TrimSpace(string(value))
+	if trimmed == "" || trimmed == "null" {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(value, &s); err == nil {
+		return s, true
+	}
+	return trimmed, true
+}
+
 // DepotManifest fetches one depot's file list from the content CDN. The meta path is
 // open: no credentials are sent.
 func (c *Client) DepotManifest(ctx context.Context, manifestHash string) ([]DepotFile, error) {
@@ -280,9 +331,6 @@ func (c *Client) SecureLinks(ctx context.Context, productID string) ([]SecureEnd
 			continue
 		}
 		// The substituted URL is checked where it is used; a template is not a URL yet.
-		if e.Parameters == nil {
-			e.Parameters = map[string]string{}
-		}
 		out = append(out, e)
 	}
 	if len(out) == 0 {
