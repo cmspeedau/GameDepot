@@ -591,6 +591,78 @@ func TestProviderContract(t *testing.T) {
 	var _ store.Provider = (*Client)(nil)
 }
 
+// TestBuildQueryUsesTheCatalogAppName pins the defect that made a real Subnautica ingest
+// fail with "no build". Epic's launcher assets endpoint keys on the install appName; a
+// product id is namespace/catalogItemId and does not carry one, so the query went out with
+// the catalog item id in that slot and Epic answered 404.
+func TestBuildQueryUsesTheCatalogAppName(t *testing.T) {
+	const item = "3257e06c28764231acd93049f3774ed6"
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		catalog: map[string]any{"jaguar": map[string]any{"elements": []any{
+			map[string]any{"id": item, "title": "Subnautica", "appName": "Subnautica"},
+		}}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "4226454", "label": "1.0"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	info, err := s.client().LatestBuild(context.Background(), "jaguar/"+item, "windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ID != "4226454" {
+		t.Fatalf("build = %+v", info)
+	}
+	var query string
+	for _, c := range s.calls {
+		if strings.Contains(c, "/assets/v2/platform/") {
+			query = c
+		}
+	}
+	if query == "" {
+		t.Fatal("no assets query was recorded")
+	}
+	// The install name, not the catalog item id, and the item id still its own parameter.
+	if !strings.Contains(query, "appName=Subnautica") {
+		t.Errorf("assets query %q must carry the catalog appName", query)
+	}
+	if !strings.Contains(query, "catalogItemId="+item) {
+		t.Errorf("assets query %q lost the catalog item id", query)
+	}
+}
+
+// TestBuildQueryFallsBackToTheItemID keeps the documented fallback: when the catalog does
+// not answer, the item id is queried rather than nothing. It is what failed for
+// Subnautica, so it must be visible in the error rather than silent.
+func TestBuildQueryFallsBackToTheItemID(t *testing.T) {
+	const item = "abcdef0123456789"
+	s := &libraryStub{
+		auth:      "Bearer test-token",
+		assetStat: http.StatusNotFound,
+	}
+	newLibraryStub(t, s)
+
+	_, err := s.client().LatestBuild(context.Background(), "ns9/"+item, "windows")
+	if err == nil {
+		t.Fatal("a 404 must be reported")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, `queried appName "abcdef0123456789"`) {
+		t.Errorf("error should name the appName it tried, got %q", msg)
+	}
+	var query string
+	for _, c := range s.calls {
+		if strings.Contains(c, "/assets/v2/platform/") {
+			query = c
+		}
+	}
+	if !strings.Contains(query, "appName="+item) {
+		t.Errorf("fallback query %q should still send the item id", query)
+	}
+}
+
 // TestLibraryAcceptsPlatformAsArrayOrString pins the provider shape that broke the page.
 // Epic sends `platform` as an array on real records; a plain string field rejected the
 // whole response, so the operator saw an error instead of a library. Both forms must work,
