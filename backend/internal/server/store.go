@@ -731,6 +731,22 @@ func gogTokens(t gog.Tokens, err error) (renewedTokens, error) {
 	}, nil
 }
 
+// epicClientTokens is the only place an Epic client's token set is assembled.
+//
+// AccountID is part of it, not an optional extra: Epic scopes the entitlements endpoint to
+// an account id and it cannot be derived from the bearer token, so a client built without
+// one quietly lists fewer games than the account owns. That is what happened when this
+// helper did not exist and the two construction sites each remembered two of the three
+// fields.
+func epicClientTokens(access, refresh, accountID string, expiresIn int) epic.Tokens {
+	return epic.Tokens{
+		AccessToken:  access,
+		RefreshToken: refresh,
+		AccountID:    accountID,
+		ExpiresIn:    expiresIn,
+	}
+}
+
 // epicClient returns a usable Epic client for the instance's newest active connection.
 func (s *Server) epicClient(ctx context.Context) (*epic.Client, db.StoreConnection, bool) {
 	sess, ok := s.providerSession(ctx, "epic")
@@ -738,14 +754,23 @@ func (s *Server) epicClient(ctx context.Context) (*epic.Client, db.StoreConnecti
 		return nil, db.StoreConnection{}, false
 	}
 	cfg := s.epicConfig()
-	client := epic.NewClient(cfg, epic.Tokens{AccessToken: sess.Access, RefreshToken: sess.Refresh})
+	// AccountID has to travel with the tokens. Epic scopes the entitlements endpoint to an
+	// account id, and it is not derivable from the bearer token, so a client built without
+	// one silently falls back to the launcher library: a shorter list than the account
+	// actually owns, with no error anywhere to say so.
+	accountID := textOr(sess.Conn.AccountID)
+	if accountID == "" {
+		slog.WarnContext(ctx, "epic: connection has no account id, entitled products will be missing from the library")
+	}
+	client := epic.NewClient(cfg, epicClientTokens(sess.Access, sess.Refresh, accountID, 0))
 	if tokens, abort, renewed := s.renewIfExpiring(ctx, sess, func(ctx context.Context) (renewedTokens, error) {
 		fresh, err := client.Refresh(ctx)
 		return epicTokens(fresh, err)
 	}); abort {
 		return nil, db.StoreConnection{}, false
 	} else if renewed {
-		client = epic.NewClient(cfg, epic.Tokens{AccessToken: tokens.Access, RefreshToken: tokens.Refresh, ExpiresIn: int(tokens.ExpiresIn.Seconds())})
+		client = epic.NewClient(cfg, epicClientTokens(
+			tokens.Access, tokens.Refresh, accountID, int(tokens.ExpiresIn.Seconds())))
 	}
 	return client, sess.Conn, true
 }

@@ -356,3 +356,26 @@ func functionBody(src, signature string) string {
 	}
 	return rest
 }
+
+// TestEpicClientTokensCarryTheAccountID pins a wiring omission that raised no error
+// anywhere. The Epic client was assembled from the access and refresh tokens only, so the
+// entitlements endpoint was skipped as unavailable and the library quietly listed fewer
+// games than the account owns. That endpoint cannot derive the account id from a bearer
+// token, so whoever builds the client has to carry it.
+func TestEpicClientTokensCarryTheAccountID(t *testing.T) {
+	tk := epicClientTokens("access-one", "refresh-one", "account-123", 3600)
+	if tk.AccountID != "account-123" {
+		t.Errorf("AccountID = %q, want it carried through to the client", tk.AccountID)
+	}
+	if tk.AccessToken != "access-one" || tk.RefreshToken != "refresh-one" {
+		t.Errorf("tokens = %+v, want both secrets carried", tk)
+	}
+	if tk.ExpiresIn != 3600 {
+		t.Errorf("ExpiresIn = %d, want 3600", tk.ExpiresIn)
+	}
+	// The renewed path must not lose it either: the refresh response is not where the
+	// stored value comes from.
+	if got := epicClientTokens("a", "r", "account-123", 0).AccountID; got != "account-123" {
+		t.Errorf("renewed client AccountID = %q, want it kept", got)
+	}
+}
