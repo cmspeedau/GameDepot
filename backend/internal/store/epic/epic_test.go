@@ -195,8 +195,8 @@ type libraryStub struct {
 	// keep exercising exactly the code path they always did.
 	entitlements []map[string]any
 	accountID    string
-	// assetNeedsNoName models an Epic that answers only when the install name is left out.
-	assetNeedsNoName bool
+	// ownedAssets is the launcher's installable list, served at the base assets path.
+	ownedAssets map[string]any
 }
 
 func newLibraryStub(t *testing.T, s *libraryStub) {
@@ -251,16 +251,22 @@ func newLibraryStub(t *testing.T, s *libraryStub) {
 		}
 		writeJSON(w, body)
 	})
-	mux.HandleFunc("/launcher/api/public/assets/v2/platform/", func(w http.ResponseWriter, r *http.Request) {
+	// The owned-asset list. Registered on the base path; the more specific v2/platform
+	// pattern below still wins for build queries.
+	mux.HandleFunc("/launcher/api/public/assets/", func(w http.ResponseWriter, r *http.Request) {
 		s.calls = append(s.calls, r.URL.Path+"?"+r.URL.RawQuery)
 		if !s.checkAuth(w, r) {
 			return
 		}
-		// Models an Epic that keys on namespace and item id alone: the named query 404s
-		// and the item-only query answers. Without this the retry path has no positive
-		// case and only its failure is tested.
-		if s.assetNeedsNoName && r.URL.Query().Get("appName") != "" {
-			w.WriteHeader(http.StatusNotFound)
+		if s.ownedAssets == nil {
+			writeJSON(w, map[string]any{"elements": []any{}})
+			return
+		}
+		writeJSON(w, s.ownedAssets)
+	})
+	mux.HandleFunc("/launcher/api/public/assets/v2/platform/", func(w http.ResponseWriter, r *http.Request) {
+		s.calls = append(s.calls, r.URL.Path+"?"+r.URL.RawQuery)
+		if !s.checkAuth(w, r) {
 			return
 		}
 		if s.assetStat != 0 && s.assetStat != http.StatusOK {
@@ -297,8 +303,11 @@ func (s *libraryStub) client() *Client {
 		LibraryURL: s.server.URL + "/library/api/public/items",
 		CatalogURL: s.server.URL + "/catalog/api/shared/namespace",
 		AssetsURL:  s.server.URL + "/launcher/api/public/assets/v2/platform",
-		OAuthURL:   s.server.URL + "/token",
-		HTTPClient: s.server.Client(),
+		// The base is the same service one level up, which is where the owned-asset
+		// list lives. Left unset here it would be filled from the production defaults.
+		AssetsBaseURL: s.server.URL + "/launcher/api/public/assets",
+		OAuthURL:      s.server.URL + "/token",
+		HTTPClient:    s.server.Client(),
 	}
 	tokens := Tokens{AccessToken: "test-token"}
 	// Only wired when a test asks for it, so the library-only tests keep taking exactly
@@ -454,9 +463,13 @@ func TestAssetResolutionAndNotFound(t *testing.T) {
 	if info == nil || info.BuildVersion != "b15" || info.ManifestLocation != "https://cdn/Manifest_15" {
 		t.Fatalf("asset = %+v", info)
 	}
-	// The platform is a path segment in Epic's API.
-	if !strings.Contains(s.calls[len(s.calls)-1], "/Windows?") {
-		t.Errorf("asset call = %q", s.calls[len(s.calls)-1])
+	// Platform, namespace, item, app and label are all path segments in Epic's API;
+	// none of them are query parameters.
+	got := s.calls[len(s.calls)-1]
+	for _, want := range []string{"/platform/Windows/", "/namespace/ns1", "/catalogItem/item1", "/app/appA", "/label/Live"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("asset call %q missing %q", got, want)
+		}
 	}
 
 	s.assetStat = http.StatusNotFound
@@ -479,7 +492,7 @@ func TestLatestBuildUsesAsset(t *testing.T) {
 	if info.ID != "b9" || info.VersionName != "v9" {
 		t.Fatalf("info = %+v", info)
 	}
-	if !strings.Contains(s.calls[len(s.calls)-1], "/Mac?") {
+	if !strings.Contains(s.calls[len(s.calls)-1], "/platform/Mac/") {
 		t.Errorf("macos must map to Epic's Mac platform: %q", s.calls[len(s.calls)-1])
 	}
 }
@@ -672,10 +685,10 @@ func TestBuildQueryUsesTheLibraryRecordAppName(t *testing.T) {
 			query = c
 		}
 	}
-	if !strings.Contains(query, "appName=Jaguar") {
+	if !strings.Contains(query, "/app/Jaguar/") {
 		t.Errorf("assets query %q must use the record's install name", query)
 	}
-	if strings.Contains(query, "appName="+item) {
+	if strings.Contains(query, "/app/"+item) {
 		t.Errorf("assets query %q still sends the launcher item id as the install name", query)
 	}
 }
@@ -713,21 +726,29 @@ func TestBuildQueryUsesTheCatalogAppName(t *testing.T) {
 	if query == "" {
 		t.Fatal("no assets query was recorded")
 	}
-	// The install name, not the catalog item id, and the item id still its own parameter.
-	if !strings.Contains(query, "appName=Subnautica") {
-		t.Errorf("assets query %q must carry the catalog appName", query)
+	// The documented assets path carries all five segments: platform, namespace, catalog
+	// item, app and label. The install name belongs in the app segment and the item id
+	// keeps its own, rather than standing in for the name.
+	for _, want := range []string{
+		"/assets/v2/platform/Windows/namespace/jaguar",
+		"/catalogItem/" + item,
+		"/app/Subnautica",
+		"/label/Live",
+	} {
+		if !strings.Contains(query, want) {
+			t.Errorf("assets path %q missing %q", query, want)
+		}
 	}
-	if !strings.Contains(query, "catalogItemId="+item) {
-		t.Errorf("assets query %q lost the catalog item id", query)
+	if strings.Contains(query, "?appName=") {
+		t.Errorf("assets path %q still sends query parameters; the endpoint documents none", query)
 	}
 }
 
-// TestBuildQueryFallsBackToTheItemID pins what happens when nothing can name the product.
-// The named query still goes out with the item id in the appName slot, because that is all
-// there is; the point of the second attempt is that Epic may key on namespace and item id
-// alone, and an entitled-only product has no install name to offer. Both attempts must be
-// visible in the error, or "no build" and "could not name it" stay indistinguishable.
-func TestBuildQueryFallsBackToTheItemID(t *testing.T) {
+// TestBuildQueryNamesThePlaceholderWhenNothingCanResolveIt replaces the test for a retry
+// that has been removed. There is no second query shape to try: the documented endpoint
+// requires the app segment, so an unresolved name means the question cannot be asked at
+// all, and the error has to say that instead of reporting "no build".
+func TestBuildQueryNamesThePlaceholderWhenNothingCanResolveIt(t *testing.T) {
 	const item = "abcdef0123456789"
 	s := &libraryStub{
 		auth:      "Bearer test-token",
@@ -739,57 +760,59 @@ func TestBuildQueryFallsBackToTheItemID(t *testing.T) {
 	if err == nil {
 		t.Fatal("a 404 must be reported")
 	}
-	msg := err.Error()
-	if !strings.Contains(msg, `appName "`+item+`" from fallback`) {
+	if msg := err.Error(); !strings.Contains(msg, `appName "`+item+`" from fallback`) {
 		t.Errorf("error should name the placeholder it used, got %q", msg)
 	}
-
 	var queries []string
 	for _, c := range s.calls {
 		if strings.Contains(c, "/assets/v2/platform/") {
 			queries = append(queries, c)
 		}
 	}
-	if len(queries) != 2 {
-		t.Fatalf("assets queries = %d (%v), want the named attempt and the item-only retry", len(queries), queries)
+	// Exactly one attempt. Retrying with an invented shape would only add a second
+	// meaningless 404 and make the outcome harder to read.
+	if len(queries) != 1 {
+		t.Fatalf("assets queries = %d (%v), want exactly one", len(queries), queries)
 	}
-	if !strings.Contains(queries[0], "appName="+item) {
-		t.Errorf("first query %q should send the item id as the placeholder name", queries[0])
-	}
-	if strings.Contains(queries[1], "appName=") {
-		t.Errorf("retry %q must drop the appName parameter, not repeat the placeholder", queries[1])
-	}
-	if !strings.Contains(queries[1], "namespace=ns9") || !strings.Contains(queries[1], "catalogItemId="+item) {
-		t.Errorf("retry %q lost the identifiers it does have", queries[1])
+	if !strings.Contains(queries[0], "/app/"+item+"/label/Live") {
+		t.Errorf("query %q should place the placeholder in the app segment", queries[0])
 	}
 }
 
-// TestBuildRecoveredWithoutAnInstallName is the positive case for the retry: an
-// entitled-only product that Epic will only describe by namespace and item id. Without
-// this the second query has only ever been tested failing, which would let a broken
-// retry look like a working one.
-func TestBuildRecoveredWithoutAnInstallName(t *testing.T) {
-	const item = "484f450430e34071b52833ac63e670d2"
+// TestOwnedAssetsSupplyTheInstallName covers the route that can name an entitled-only
+// product. Neither the launcher library nor the catalog yields an install name for
+// Satisfactory; the launcher's own asset list returns appName, namespace and catalog item
+// id together, which is the only thing the assets path can be built from.
+func TestOwnedAssetsSupplyTheInstallName(t *testing.T) {
+	const (
+		entitlement = "484f450430e34071b52833ac63e670d2"
+		assetItem   = "b915dfe8dcf74770841c82a4162dc954"
+	)
 	s := &libraryStub{
-		auth:             "Bearer test-token",
-		assetNeedsNoName: true,
-		pages:            []map[string]any{{"records": []any{}}},
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		// The measured catalog shape: a title, an itemType, no install name anywhere.
 		catalog: map[string]any{"crab": map[string]any{
-			item: map[string]any{"id": item, "title": "Satisfactory", "itemType": "DURABLE",
-				"releaseInfo": []any{}},
+			entitlement: map[string]any{"id": entitlement, "title": "Satisfactory",
+				"itemType": "DURABLE", "releaseInfo": []any{}},
 		}},
-		asset: map[string]any{"elements": []any{
-			map[string]any{"buildVersion": "523335.628", "label": "Live-Windows"},
+		ownedAssets: map[string]any{"elements": []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab",
+				"catalogItemId": assetItem, "label": "Live"},
 		}},
 	}
 	newLibraryStub(t, s)
 
-	info, err := s.client().LatestBuild(context.Background(), "crab/"+item, "windows")
-	if err != nil {
-		t.Fatalf("the item-only retry should have recovered the build: %v", err)
+	name, source := s.client().resolveAppName(context.Background(), "windows", "crab", assetItem)
+	if name != "CrabEA" {
+		t.Errorf("resolveAppName = %q (%s), want CrabEA", name, source)
 	}
-	if info.ID != "523335.628" {
-		t.Fatalf("build = %+v", info)
+	if source != "owned assets" {
+		t.Errorf("source = %q, want owned assets", source)
+	}
+	// The entitlement id is a different value and must not resolve through this route.
+	if n, src := s.client().resolveAppName(context.Background(), "windows", "crab", entitlement); n == "CrabEA" {
+		t.Errorf("the entitlement id should not match an asset entry keyed by %q (got %s)", assetItem, src)
 	}
 }
 
@@ -1066,10 +1089,10 @@ func TestInstallNameComesFromReleaseInfo(t *testing.T) {
 			query = c
 		}
 	}
-	if !strings.Contains(query, "appName=CrabEA") {
+	if !strings.Contains(query, "/app/CrabEA/") {
 		t.Errorf("assets query %q must carry the install name from releaseInfo", query)
 	}
-	if strings.Contains(query, "appName="+item) {
+	if strings.Contains(query, "/app="+item) || strings.Contains(query, "/app/"+item) {
 		t.Errorf("assets query %q still sends the entitlement id as the install name", query)
 	}
 }
@@ -1280,7 +1303,7 @@ func TestArrayPlatformInReleaseInfoDoesNotSinkTheNamespace(t *testing.T) {
 	}
 
 	// And the array-shaped item still yields its install name.
-	name, source := s.client().resolveAppName(context.Background(), "nsa", "item-array")
+	name, source := s.client().resolveAppName(context.Background(), "windows", "nsa", "item-array")
 	if name != "ArrayedItem" {
 		t.Errorf("resolveAppName = %q (%s), want ArrayedItem from releaseInfo", name, source)
 	}

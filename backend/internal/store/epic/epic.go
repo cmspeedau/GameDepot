@@ -44,6 +44,11 @@ const (
 	clientSecret = "daafbccc737745039dffe53d94fc76cf"
 
 	defaultUserAgent = "GameDepot/1.0 (+https://github.com/cmspeedau/GameDepot)"
+
+	// epicBuildLabel is the release channel the documented assets path requires. Live is
+	// the published build; the launcher's own asset list is queried with it too, so the
+	// two agree on what "the build" means.
+	epicBuildLabel = "Live"
 )
 
 // Endpoints. Launcher hosts move; these are the ones live as of Nov 2026, overridable
@@ -58,8 +63,12 @@ type Config struct {
 	EntitlementsURL string // entitlement-service: owned products, keyed by accountId
 	CatalogURL      string // catalog-service: names, in bulk per namespace
 	AssetsURL       string // launcher-public-service: build manifest location + chunk bases
-	HTTPClient      *http.Client
-	Timeout         time.Duration
+	// AssetsBaseURL is the same service one level up. It answers the owned-asset list,
+	// which is the only endpoint that returns appName, namespace and catalogItemId
+	// together, and so the only direct route from an entitlement to an install name.
+	AssetsBaseURL string
+	HTTPClient    *http.Client
+	Timeout       time.Duration
 }
 
 func DefaultConfig() Config {
@@ -70,6 +79,7 @@ func DefaultConfig() Config {
 		// same endpoint. The path is /{accountId}/entitlements.
 		EntitlementsURL: "https://entitlement-public-service-prod08.ol.epicgames.com/entitlement/api/account",
 		CatalogURL:      "https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace",
+		AssetsBaseURL:   "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/public/assets",
 		AssetsURL:       "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/public/assets/v2/platform",
 		Timeout:         30 * time.Second,
 	}
@@ -103,6 +113,13 @@ func NewClient(cfg Config, tokens Tokens) *Client {
 		}
 		if cfg.AssetsURL == "" {
 			cfg.AssetsURL = d.AssetsURL
+		}
+		// Deliberately not part of the guard above: a config that names the four
+		// original hosts but not this one keeps owned-asset resolution switched off,
+		// which is how the tests that stub only some endpoints stay on the path they
+		// always exercised.
+		if cfg.AssetsBaseURL == "" {
+			cfg.AssetsBaseURL = d.AssetsBaseURL
 		}
 	}
 	if cfg.HTTPClient == nil {
@@ -927,26 +944,60 @@ type AssetInfo struct {
 // Asset resolves the build manifest location and chunk CDN bases for a product.
 // A 404 means the app has no build for that platform, and is reported as "not found"
 // rather than as an outage.
+//
+// The URL is the documented path form, with all five segments required:
+//
+//	…/assets/v2/platform/{platform}/namespace/{ns}/catalogItem/{id}/app/{appName}/label/{label}
+//
+// It previously sent namespace, catalogItemId and appName as query parameters on
+// …/v2/platform/{platform}. That shape appears in no documentation, and no Epic ingest
+// has ever succeeded on this project, so those 404s were being read as "this product has
+// no build" when the likely cause was that the request never addressed a real endpoint.
 func (c *Client) Asset(ctx context.Context, platform, namespace, catalogItemID, appName string) (*AssetInfo, error) {
-	query := url.Values{}
-	query.Set("namespace", namespace)
-	query.Set("catalogItemId", catalogItemID)
-	query.Set("appName", appName)
-	return c.assetLookup(ctx, c.cfg.AssetsURL+"/"+url.PathEscape(firstNonEmpty(platform, "Windows"))+"?"+query.Encode())
+	base := firstNonEmpty(platform, "Windows")
+	endpoint := strings.TrimSuffix(c.cfg.AssetsURL, "/") + "/" +
+		strings.Join([]string{
+			url.PathEscape(base), "namespace", url.PathEscape(namespace),
+			"catalogItem", url.PathEscape(catalogItemID),
+			"app", url.PathEscape(appName), "label", epicBuildLabel,
+		}, "/")
+	return c.assetLookup(ctx, endpoint)
 }
 
-// AssetByItem asks for the build using only the namespace and the catalog item id.
+// OwnedAsset is one installable product as the launcher's own asset list reports it.
 //
-// Epic's assets endpoint is documented around the install appName, and every product the
-// launcher lists carries one. An entitled-only product does not: the catalog names it but
-// sends no install name, so the named lookup can only ever put the item id in the appName
-// slot and 404. This is the query that says whether the item id alone is enough. It is
-// tried only after the named lookup found nothing, so nothing that works today changes.
-func (c *Client) AssetByItem(ctx context.Context, platform, namespace, catalogItemID string) (*AssetInfo, error) {
-	query := url.Values{}
-	query.Set("namespace", namespace)
-	query.Set("catalogItemId", catalogItemID)
-	return c.assetLookup(ctx, c.cfg.AssetsURL+"/"+url.PathEscape(firstNonEmpty(platform, "Windows"))+"?"+query.Encode())
+// This is the endpoint that ties an account's purchases to install names: it returns
+// appName, namespace and catalogItemId together, in one request, for everything the
+// launcher can install. Neither the entitlement service (ownership only, names absent:
+// 0 of 122 Heroic install names appear as an entitlementName) nor the catalog (titles,
+// but no appName on the measured projection) can do that.
+type OwnedAsset struct {
+	AppName       string `json:"appName"`
+	Namespace     string `json:"namespace"`
+	CatalogItemID string `json:"catalogItemId"`
+	BuildVersion  string `json:"buildVersion"`
+	Label         string `json:"label"`
+}
+
+// OwnedAssets lists what the account can install on one platform.
+func (c *Client) OwnedAssets(ctx context.Context, platform string) ([]OwnedAsset, error) {
+	if c.cfg.AssetsBaseURL == "" {
+		return nil, nil
+	}
+	endpoint := c.cfg.AssetsBaseURL + "/" + url.PathEscape(firstNonEmpty(platform, "Windows")) +
+		"?label=" + epicBuildLabel
+	body, err := c.authorizedGet(ctx, endpoint, "Epic owned assets request failed")
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Elements []OwnedAsset `json:"elements"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("epic: owned assets response was not readable: %w (%d bytes, %s)",
+			err, len(body), store.ResponseShape(body))
+	}
+	return parsed.Elements, nil
 }
 
 // assetLookup performs one launcher-assets request. A 404 is nil, nil: no build for that
@@ -983,36 +1034,23 @@ func (c *Client) assetLookup(ctx context.Context, endpoint string) (*AssetInfo, 
 	return &parsed.Elements[0], nil
 }
 
-// resolveBuild finds the asset entry for a product, trying the queries in the order the
-// account's data supports them, and reports which one answered.
+// resolveBuild finds the asset entry for a product and reports how it was named.
 //
-// The second attempt exists because an entitled-only product has no install name anywhere
-// Epic will give us, so the named query is guaranteed to fail for it. Reporting the
-// fallback in the error is what distinguishes "this product has no build for windows"
-// from "we could not name it well enough to ask", which previously read identically.
+// Reporting the name and its source in the error is what distinguishes "this product has
+// no build for windows" from "we could not name it well enough to ask", which previously
+// read identically. There is no second query shape to fall back to: the documented
+// endpoint requires all five path segments, so without an install name the question
+// cannot be asked at all, and saying so is the honest answer.
 func (c *Client) resolveBuild(ctx context.Context, platform, namespace, catalogItemID string) (
 	*AssetInfo, string, error) {
 
-	appName, source := c.resolveAppName(ctx, namespace, catalogItemID)
+	appName, source := c.resolveAppName(ctx, platform, namespace, catalogItemID)
 	asset, err := c.Asset(ctx, platform, namespace, catalogItemID, appName)
 	if err != nil {
 		return nil, "", err
 	}
 	if asset != nil {
 		return asset, fmt.Sprintf("appName %q from %s", appName, source), nil
-	}
-	// Only worth trying when the name was a placeholder; a real appName that 404s means
-	// there is genuinely no build for that platform.
-	if source == "fallback: entitlement item id" {
-		byItem, err := c.AssetByItem(ctx, platform, namespace, catalogItemID)
-		if err != nil {
-			return nil, "", err
-		}
-		if byItem != nil {
-			slog.InfoContext(ctx, "epic: build resolved by item id without an install name",
-				"namespace", namespace, "item", catalogItemID)
-			return byItem, "queried by namespace and item id only (no install name available)", nil
-		}
 	}
 	return nil, fmt.Sprintf("appName %q from %s", appName, source), nil
 }
@@ -1028,7 +1066,18 @@ func (c *Client) resolveBuild(ctx context.Context, platform, namespace, catalogI
 // Measured on the operator's account for Satisfactory, the catalog answered that id with
 // a title and no install name, so the second route is not guaranteed and is now reported
 // with the field names it did return. An entitled product the launcher does not list is
-// therefore the hard case: it has an id in the list and no way yet to name it.
+// resolveAppName finds the install appName that Epic's launcher assets endpoint keys on.
+//
+// Three sources, in the order their coverage and cost favour:
+//
+//  1. the account's owned asset list, which pairs appName with namespace and catalog
+//     item id directly. One request, and it also answers products the library omits.
+//  2. the launcher library record, which carries appName for everything it lists.
+//  3. the catalog service, which indexes the entitlement item id and yields a title, and
+//     on the measured projection yields no install name at all.
+//
+// Sources are reported in the error, because "no build" and "we could not name it" must
+// never read the same way again.
 //
 // The three ids involved are distinct for the same game. Measured for Satisfactory:
 //
@@ -1037,7 +1086,22 @@ func (c *Client) resolveBuild(ctx context.Context, platform, namespace, catalogI
 //	install appName      CrabEA                            (what the assets query wants)
 //
 // Falling back to the id we hold is known to be wrong, which is why the error says so.
-func (c *Client) resolveAppName(ctx context.Context, namespace, catalogItemID string) (string, string) {
+func (c *Client) resolveAppName(ctx context.Context, platform, namespace, catalogItemID string) (string, string) {
+	// The launcher's own asset list goes first. It is a single request, it is the very
+	// endpoint the build query is built from, and it is the only Epic response that
+	// returns appName, namespace and catalogItemId together. Products the launcher
+	// library omits still appear here, which is exactly the entitled-only case that the
+	// catalog could name but not identify.
+	assets, err := c.OwnedAssets(ctx, platformName(platform))
+	if err != nil {
+		slog.WarnContext(ctx, "epic: owned assets unavailable while resolving the install name",
+			"namespace", namespace, "item", catalogItemID, "err", err)
+	}
+	for _, a := range assets {
+		if a.Namespace == namespace && a.CatalogItemID == catalogItemID && strings.TrimSpace(a.AppName) != "" {
+			return strings.TrimSpace(a.AppName), "owned assets"
+		}
+	}
 	records, err := c.libraryRecords(ctx)
 	if err == nil {
 		for _, r := range records {
