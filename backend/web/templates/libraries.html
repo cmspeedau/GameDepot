@@ -16,7 +16,7 @@
       <input type="hidden" name="_csrf" value="{{.CSRF}}">
       <input name="name" placeholder="name" class="rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
       <input name="path" placeholder="/path/to/source" class="rounded border border-zinc-700 bg-zinc-900 px-3 py-2 flex-1">
-      <button class="rounded bg-lime-600 px-4 py-2 text-sm font-medium">Add</button>
+      <button class="rounded bg-lime-600 text-zinc-950 px-4 py-2 text-sm font-medium">Add</button>
     </form>
     <p class="text-sm text-zinc-400 mb-4">A scan walks the directory and records which catalog versions have their launch executable on disk. {{if .Scanning}}Scans also run automatically on a schedule.{{else}}Automatic scanning is off; set <span class="font-mono text-xs">GAMEDEPOT_SCAN_INTERVAL</span> to schedule it.{{end}}</p>
     <ul class="text-sm text-zinc-300">

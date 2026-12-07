@@ -86,7 +86,7 @@
           {{range .AllTags}}<option value="{{uuid .ID}}" {{if index $.TagIDs (uuid .ID)}}selected{{end}}>{{.Name}}</option>{{end}}
         </select>
       </label>
-      <button class="rounded bg-lime-600 px-4 py-2 font-medium">Save</button>
+      <button class="rounded bg-lime-600 text-zinc-950 px-4 py-2 font-medium">Save</button>
     </form>
     <h2 class="text-lg mb-2">Versions</h2>
     <ul class="text-sm text-zinc-400 mb-4">
@@ -96,7 +96,7 @@
       <input type="hidden" name="_csrf" value="{{.CSRF}}">
       <input name="name" placeholder="version name" class="rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
       <input name="platform" placeholder="platform" class="rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
-      <button class="rounded bg-lime-600 px-4 py-2 text-sm font-medium">Add version</button>
+      <button class="rounded bg-lime-600 text-zinc-950 px-4 py-2 text-sm font-medium">Add version</button>
     </form>
     <h2 class="text-lg mt-8 mb-2">Launch options</h2>
     <p class="text-sm text-zinc-400 mb-3">Executables are paths inside the installed files; arguments are space-separated and passed to execve directly, never through a shell.</p>
@@ -126,7 +126,7 @@
           <input name="executable" placeholder="Game.sh" class="rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm flex-1">
           <input name="arguments" placeholder="--args" class="rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm">
           <input name="working_dir" placeholder="work dir" class="rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm">
-          <button class="rounded bg-lime-600 px-4 py-2 text-sm font-medium">Add launch</button>
+          <button class="rounded bg-lime-600 text-zinc-950 px-4 py-2 text-sm font-medium">Add launch</button>
         </form>
       </div>
     {{end}}
@@ -170,7 +170,7 @@
         <textarea name="env" rows="3" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2"></textarea>
       </label>
       <div class="flex gap-2">
-        <button class="rounded bg-lime-600 px-4 py-2 text-sm font-medium">Save recipe</button>
+        <button class="rounded bg-lime-600 text-zinc-950 px-4 py-2 text-sm font-medium">Save recipe</button>
         {{if .Recipe.ID.Valid}}
         <button formaction="/dashboard/games/{{uuid .Game.ID}}/recipe/delete" formmethod="post" class="text-red-400 hover:underline text-sm">Delete recipe</button>
         {{end}}
@@ -233,7 +233,7 @@
       <label class="flex items-center gap-2 pb-2 text-sm">
         <input type="checkbox" name="recursive" value="1" checked> recursive
       </label>
-      <button class="rounded bg-lime-600 px-4 py-2 text-sm font-medium">Add path</button>
+      <button class="rounded bg-lime-600 text-zinc-950 px-4 py-2 text-sm font-medium">Add path</button>
     </form>
     <form method="post" action="/dashboard/games/{{uuid .Game.ID}}/delete" class="mt-8">
       <input type="hidden" name="_csrf" value="{{.CSRF}}">

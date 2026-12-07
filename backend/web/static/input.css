@@ -1,2 +1,55 @@
 @import "tailwindcss";
 @source "../templates/**/*.html";
+
+/* GameDepot palette, taken from the web UI mock's tokens
+ * (~/Desktop/gamedepot-web-ui-mock/src/styles.css).
+ *
+ * The dashboard's templates are written against Tailwind's zinc and lime steps, so the
+ * steps are redefined here instead of rewriting a class in every one of the 24 templates.
+ * zinc remains the neutral ramp and lime the accent — only the values change. The column
+ * on the right names the mock token each step now carries.
+ */
+@theme {
+  --color-zinc-100: #f2f6f7;
+  --color-zinc-200: #eaf0f1;
+  --color-zinc-300: #dfe4e6; /* --text */
+  --color-zinc-400: #a7b0b4; /* --text-dim */
+  --color-zinc-500: #7f888c; /* --muted */
+  --color-zinc-600: #3a4042;
+  --color-zinc-700: #2f3335; /* --line */
+  --color-zinc-800: #262a2b; /* --line-soft */
+  --color-zinc-900: #1a1d1e; /* --panel */
+  --color-zinc-950: #121516; /* --bg, and the text colour on lime */
+
+  --color-lime-200: #eeffb0;
+  --color-lime-300: #e2ff6a; /* a:hover */
+  --color-lime-400: #dcf84a;
+  --color-lime-500: #dcf84a; /* hover — the mock brightens rather than darkens */
+  --color-lime-600: #cff116; /* --lime, the primary button */
+  --color-lime-700: #96a921; /* --lime-dim */
+
+  --color-red-200: #f7cfc8;
+  --color-red-300: #f2b0a5;
+  --color-red-400: #ea8b7c;
+  --color-red-500: #e0705c; /* --danger */
+
+  --color-amber-300: #f5d9a3;
+  --color-amber-400: #f0c674; /* --warn */
+
+  --color-emerald-400: #6ecb7f; /* --ok */
+
+  --radius-lg: 12px; /* --radius-lg; cards and modals */
+
+  /* The mock's stack with "Motiva Sans" dropped — it is a licensed face we do not ship,
+   * so naming it would only make the browser hunt for a missing file. */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* The mock's page background: a lime glow over a vertical slate gradient. Declared here so
+ * every template keeps its single `bg-zinc-950` body class rather than repeating it. */
+body {
+  background:
+    radial-gradient(1200px 600px at 78% -10%, rgba(207, 241, 22, 0.07), transparent 60%),
+    linear-gradient(180deg, #171a1b, #101213 45%, #121516);
+  background-attachment: fixed;
+}

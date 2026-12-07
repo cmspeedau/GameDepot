@@ -17,7 +17,7 @@
       <input type="hidden" name="id" value="{{.ID}}">
       {{if $.Provider}}<input type="hidden" name="provider" value="{{$.Provider}}">{{end}}
       {{if $.Create}}<input type="hidden" name="query" value="{{$.Query}}">{{end}}
-      <button class="rounded bg-lime-600 px-3 py-1 text-xs font-medium transition hover:bg-lime-500">{{if $.Create}}Create{{else}}Apply{{end}}</button>
+      <button class="rounded bg-lime-600 text-zinc-950 px-3 py-1 text-xs font-medium transition hover:bg-lime-500">{{if $.Create}}Create{{else}}Apply{{end}}</button>
     </form>
   </li>
   {{end}}
