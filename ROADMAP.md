@@ -141,9 +141,12 @@ configuration, and the desktop can list it through the API.
 - [ ] Task history is not persisted. The registry is in-process and nothing writes the
       `tasks` table, so a restart clears the list and abandons whatever was running. The
       list page states this rather than implying durability. Fixing it needs writes on
-      state change, not a migration: the table and its indexes already exist. Integrity
-      and cleanup are also absent from the list by fact, not by omission: they run in
-      `maintenance.Loop`, which never touches the registry.
+      state change, not a migration: the table and its indexes already exist. The cost of
+      the gap is not cosmetic: a task page left open across one restart polled a dead id
+      101 times, every request a 404, because htmx does not swap on an error status, so
+      it never drops its trigger. Polling now ends when there is nothing left to report.
+      Integrity and cleanup are also absent from the list by fact, not by omission: they
+      run in `maintenance.Loop`, which never touches the registry.
 
 Exit criteria: a directory becomes a release, an object serves a valid range, and the
 integrity check passes on a fresh publish.

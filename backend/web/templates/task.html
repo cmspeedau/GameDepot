@@ -15,7 +15,11 @@
 </html>
 
 {{define "task_body"}}
-<main class="mx-auto max-w-3xl px-6 py-8" hx-get="/dashboard/tasks/{{.Task.ID}}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML">
+<!-- The poll is emitted only while the task runs. A finished task has nothing left to
+     report, and a page that keeps asking for one loads the server for nothing; when the
+     swap replaces this element with a non-running version, the poll ends with it. -->
+<main class="mx-auto max-w-3xl px-6 py-8"
+      {{if .Running}}hx-get="/dashboard/tasks/{{.Task.ID}}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML"{{end}}>
   <h1 class="text-xl font-semibold mb-2">Task {{.Task.ID}}</h1>
   <p class="text-sm text-zinc-400 mb-2">{{.Task.Kind}} — {{.Task.State}}</p>
   <!-- The redirect that lands here used to be a dead end: no link out, and the task id
@@ -30,5 +34,21 @@
     <input type="hidden" name="_csrf" value="{{.CSRF}}">
     <button class="rounded bg-red-400 px-4 py-2 text-sm font-medium">Cancel</button>
   </form>{{end}}
+</main>
+{{end}}
+
+{{define "task_gone"}}
+<!-- Deliberately carries no hx-get: htmx does not swap on an error status, so answering a
+     poll with 404 leaves the trigger in place and the browser asking forever. Swapping in
+     this element is what stops it. -->
+<main class="mx-auto max-w-3xl px-6 py-8">
+  <h1 class="text-xl font-semibold mb-2">Task no longer tracked</h1>
+  <p class="text-xs text-zinc-500 mb-3 font-mono">{{.TaskID}}</p>
+  <p class="text-sm text-zinc-400 mb-4">
+    This task is not in the running process any more. Task state is held in memory only, so
+    a restart clears it and abandons whatever was in flight. Progress stopped being reported
+    at that moment; nothing here is still updating.
+  </p>
+  <p class="text-sm"><a href="/dashboard/tasks" class="text-lime-400 hover:text-lime-300">All tasks</a></p>
 </main>
 {{end}}

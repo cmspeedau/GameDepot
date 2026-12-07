@@ -389,6 +389,15 @@ func (s *Server) handleTaskPage(c *gin.Context) {
 	}
 	task, ok := s.tasks.Get(id)
 	if !ok {
+		if c.GetHeader("HX-Request") == "true" {
+			// The page polls this route every two seconds, and htmx does not swap on an
+			// error status, so a 404 here leaves the poll running forever against a task
+			// that no longer exists: measured at 101 requests and still counting. Answer
+			// with a fragment that carries no poll attribute, which stops it, and say why
+			// the task is gone.
+			s.render(c, "task_gone", gin.H{"TaskID": id.String()})
+			return
+		}
 		// Nothing survives a restart: the registry is process-local, so the id a redirect
 		// handed the browser can be dead while the server is perfectly healthy. Say that
 		// rather than returning a bare string with no way back.

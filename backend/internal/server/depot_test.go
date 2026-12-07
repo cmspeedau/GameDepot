@@ -322,3 +322,48 @@ func TestTaskPageLinksBackToTheList(t *testing.T) {
 		t.Error("a task page must link back to the list")
 	}
 }
+
+// TestTaskPollingStopsWhenThereIsNothingLeftToPoll covers both ways the page asked
+// forever: a finished task with nothing left to report, and a task the process no longer
+// has. The second was measured at 101 requests against 404s in one browser tab, because
+// htmx does not swap on an error status and so never drops the trigger.
+func TestTaskPollingStopsWhenThereIsNothingLeftToPoll(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "task.html", gin.H{
+		"Title": "Task", "CSRF": "t", "Running": false,
+		"Task": tasks.View{ID: uuid.New(), Kind: "ingest", State: tasks.StateDone, Progress: 1},
+	}); err != nil {
+		t.Fatalf("finished task: %v", err)
+	}
+	if strings.Contains(buf.String(), "hx-get") {
+		t.Error("a finished task must not keep polling")
+	}
+
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "task.html", gin.H{
+		"Title": "Task", "CSRF": "t", "Running": true,
+		"Task": tasks.View{ID: uuid.New(), Kind: "ingest", State: tasks.StateRunning},
+	}); err != nil {
+		t.Fatalf("running task: %v", err)
+	}
+	if !strings.Contains(buf.String(), `hx-trigger="every 2s"`) {
+		t.Error("a running task must poll")
+	}
+
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "task_gone", gin.H{"TaskID": "e0c484ff-1"}); err != nil {
+		t.Fatalf("task_gone: %v", err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "hx-get") {
+		t.Error("the task-gone fragment must not restart the poll")
+	}
+	for _, want := range []string{"Task no longer tracked", "e0c484ff-1", `/dashboard/tasks`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("task-gone fragment missing %q", want)
+		}
+	}
+}
