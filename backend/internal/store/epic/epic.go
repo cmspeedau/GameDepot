@@ -1193,11 +1193,8 @@ func (c *Client) catalogAppHints(ctx context.Context, namespace, catalogItemID s
 		return nil
 	}
 	var parsed map[string]struct {
-		ApplicationID    string `json:"applicationId"`
-		CustomAttributes []struct {
-			Key   string `json:"key"`
-			Value string `json:"value"`
-		} `json:"customAttributes"`
+		ApplicationID    string            `json:"applicationId"`
+		CustomAttributes catalogAttributes `json:"customAttributes"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		slog.WarnContext(ctx, "epic: catalog hints did not decode",
@@ -1221,6 +1218,87 @@ func (c *Client) catalogAppHints(ctx context.Context, namespace, catalogItemID s
 		}
 	}
 	return hints
+}
+
+// catalogAttributes holds a catalog item's customAttributes as a flat key/value list.
+//
+// Epic sends this field in two shapes on the same endpoint: an array of {key, value}
+// objects, and an object keyed by the attribute name whose values are either a bare scalar
+// or a wrapper carrying a value. A live crab entitlement item arrived as the object form,
+// which failed the array decode and took applicationId down with it — the same failure that
+// a singular-versus-plural platform and a bare-versus-wrapped asset list each caused, so
+// both shapes are accepted here rather than one being guessed.
+type catalogAttributes []catalogAttribute
+
+type catalogAttribute struct {
+	Key   string
+	Value string
+}
+
+func (a *catalogAttributes) UnmarshalJSON(body []byte) error {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" || trimmed == "null" {
+		*a = nil
+		return nil
+	}
+	// Array form: [{"key":"appName","value":"CrabEA"}, …]
+	var list []struct {
+		Key   string          `json:"key"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(body, &list); err == nil {
+		out := make(catalogAttributes, 0, len(list))
+		for _, attr := range list {
+			out = append(out, catalogAttribute{Key: attr.Key, Value: attributeText(attr.Value)})
+		}
+		*a = out
+		return nil
+	}
+	// Object form: {"appName":{"value":"CrabEA","type":"STRING"}, …} or {"appName":"CrabEA", …}
+	var keyed map[string]json.RawMessage
+	if err := json.Unmarshal(body, &keyed); err != nil {
+		return fmt.Errorf("epic: customAttributes is neither an array nor an object (%s)",
+			store.ResponseShape(body))
+	}
+	out := make(catalogAttributes, 0, len(keyed))
+	for _, key := range sortedKeys(keyed) {
+		var wrapper struct {
+			Value json.RawMessage `json:"value"`
+		}
+		if err := json.Unmarshal(keyed[key], &wrapper); err == nil && len(wrapper.Value) > 0 {
+			out = append(out, catalogAttribute{Key: key, Value: attributeText(wrapper.Value)})
+			continue
+		}
+		out = append(out, catalogAttribute{Key: key, Value: attributeText(keyed[key])})
+	}
+	*a = out
+	return nil
+}
+
+// attributeText renders an attribute value as text whatever JSON scalar it arrives as.
+// Numbers and booleans are legal here, and Epic spells a boolean as "true" in the string
+// form, so the JSON text is used verbatim for anything that is not already a string.
+func attributeText(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return strings.Trim(trimmed, `"`)
+}
+
+// sortedKeys keeps a decoded object's attributes in a stable order, so a hint list does not
+// change between two identical responses and make a run unreproducible.
+func sortedKeys(m map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // Asset resolves the build manifest location and chunk CDN bases for a product.

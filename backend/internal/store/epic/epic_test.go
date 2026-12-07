@@ -979,6 +979,79 @@ func TestAmbiguousHintIsNotGuessed(t *testing.T) {
 	}
 }
 
+// TestCatalogHintsSurviveObjectCustomAttributes is the decode bug that emptied
+// names_tried on a live ingest. Epic sent crab's entitlement item with customAttributes as
+// an object rather than an array; the item was declared in one struct, so the unexpected
+// shape failed the whole decode and applicationId — the field that could have named the
+// install — went missing with it. One field's shape may not hide the others.
+func TestCatalogHintsSurviveObjectCustomAttributes(t *testing.T) {
+	const item = "484f450430e34071b52833ac63e670d2"
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		catalog: map[string]any{"crab": map[string]any{
+			item: map[string]any{
+				"id": item, "title": "SatisfactoryEarlyAccessAudience",
+				"applicationId": "CrabEA",
+				// The object form, as measured live: keyed by attribute name, each value a
+				// wrapper. A bare scalar also occurs, so both are covered here.
+				"customAttributes": map[string]any{
+					"appName": map[string]any{"type": "STRING", "value": "CrabEA"},
+					"canRun":  "true",
+					"numeric": 17,
+					"absent":  nil,
+				},
+			},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	hints := s.client().catalogAppHints(context.Background(), "crab", item)
+	if len(hints) == 0 {
+		t.Fatal("no hints: the object-shaped customAttributes hid applicationId again")
+	}
+	if hints[0] != "CrabEA" {
+		t.Errorf("hints = %v, want applicationId first", hints)
+	}
+	// The appName attribute is a hint too, and it must not be the JSON text of a wrapper.
+	if !containsString(hints, "CrabEA") {
+		t.Errorf("hints = %v, want the appName attribute value", hints)
+	}
+	for _, h := range hints {
+		if strings.Contains(h, "{") || strings.Contains(h, "\"value\"") {
+			t.Errorf("hint %q is a wrapper object, not its value", h)
+		}
+	}
+}
+
+// TestCatalogHintsReadTheArrayFormKeepsWorking pins the other shape, because Epic uses both
+// on the same endpoint and only one of them was measured live.
+func TestCatalogHintsReadTheArrayFormKeepsWorking(t *testing.T) {
+	const item = "item-array-attr"
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		catalog: map[string]any{"crab": map[string]any{
+			item: map[string]any{
+				"id": item, "title": "Some Game",
+				"customAttributes": []any{
+					map[string]any{"key": "appName", "value": "SomeApp"},
+					map[string]any{"key": "unrelated", "value": "x"},
+				},
+			},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	hints := s.client().catalogAppHints(context.Background(), "crab", item)
+	if !containsString(hints, "SomeApp") {
+		t.Errorf("hints = %v, want the array form's appName", hints)
+	}
+	if containsString(hints, "x") {
+		t.Errorf("hints = %v, want only appName/appId attributes read", hints)
+	}
+}
+
 // TestEntitlementLinksToItsAssetByTitle is the Satisfactory case as the live account
 // actually presents it. The entitlement row carries no install name and the launcher asset
 // row carries no title, and the catalog item for the entitlement id has no usable appName:
