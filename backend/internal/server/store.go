@@ -78,17 +78,23 @@ func (c *libraryCache) put(provider string, games []store.Game) time.Time {
 	return now
 }
 
-// resolveStoreLibrary serves one provider's list, from cache when it is fresh. The bool
+// resolveStoreLibrary serves one account's list, from cache when it is fresh. The bool
 // says whether the rows came from cache, so the page can label them instead of implying
 // they were just fetched.
 //
+// The key is provider plus account id, not provider alone. An instance can hold several
+// connections for one provider, and the client is chosen as "the newest active
+// connection", so a provider-only key would serve one account's library to another and
+// change which one is correct whenever a connection is re-added.
+//
 // A failed fetch leaves the previous answer in place until it expires: a provider outage
 // is not a reason to show an operator a library of nothing.
-func (s *Server) resolveStoreLibrary(c *gin.Context, provider string,
+func (s *Server) resolveStoreLibrary(c *gin.Context, provider, accountID string,
 	fetch func(context.Context) ([]store.Game, error)) ([]store.Game, time.Time, bool, error) {
 
+	key := provider + "|" + accountID
 	if c.Query("refresh") != "1" {
-		if e, ok := s.libraries.get(provider); ok {
+		if e, ok := s.libraries.get(key); ok {
 			return e.games, e.fetchedAt, true, nil
 		}
 	}
@@ -96,7 +102,7 @@ func (s *Server) resolveStoreLibrary(c *gin.Context, provider string,
 	if err != nil {
 		return nil, time.Time{}, false, err
 	}
-	return games, s.libraries.put(provider, games), false, nil
+	return games, s.libraries.put(key, games), false, nil
 }
 
 // storesReady reports whether the store surface can work. A credential key is the whole
@@ -257,12 +263,12 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 	if !s.storeEnabled(c) {
 		return
 	}
-	client, _, ok := s.ubisoftClient(c.Request.Context())
+	client, conn, ok := s.ubisoftClient(c.Request.Context())
 	if !ok {
 		s.render(c, "stores_ubisoft.html", gin.H{"Error": "No Ubisoft connection. Connect an account first."})
 		return
 	}
-	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "ubisoft", client.Library)
+	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "ubisoft", textOr(conn.AccountID), client.Library)
 	if err != nil {
 		msg := "Library fetch failed"
 		if errors.Is(err, store.ErrReauth) {
@@ -469,12 +475,12 @@ func (s *Server) handleEpicLibrary(c *gin.Context) {
 	if !s.storeEnabled(c) {
 		return
 	}
-	client, _, ok := s.epicClient(c.Request.Context())
+	client, conn, ok := s.epicClient(c.Request.Context())
 	if !ok {
 		s.render(c, "stores_epic.html", gin.H{"Error": "No Epic connection. Connect an account first."})
 		return
 	}
-	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "epic", client.Library)
+	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "epic", textOr(conn.AccountID), client.Library)
 	if err != nil {
 		if errors.Is(err, store.ErrReauth) {
 			s.markStoreConnectionError(c.Request.Context(), "epic")
@@ -585,12 +591,12 @@ func (s *Server) handleGogLibrary(c *gin.Context) {
 	if !s.storeEnabled(c) {
 		return
 	}
-	client, _, ok := s.gogClient(c.Request.Context())
+	client, conn, ok := s.gogClient(c.Request.Context())
 	if !ok {
 		s.render(c, "stores_library.html", gin.H{"Error": "No GOG connection. Connect an account first."})
 		return
 	}
-	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "gog", client.Library)
+	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "gog", textOr(conn.AccountID), client.Library)
 	if err != nil {
 		msg := "Library fetch failed"
 		if errors.Is(err, store.ErrReauth) {

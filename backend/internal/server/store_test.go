@@ -416,11 +416,12 @@ func TestResolveStoreLibraryFetchesOnceThenServesCache(t *testing.T) {
 		c.Request = httptest.NewRequest("GET", "/dashboard/stores/epic/library"+query, nil)
 		return c
 	}
+	const acct = "account-one"
 
-	if _, _, fromCache, err := s.resolveStoreLibrary(request(""), "epic", fetch); err != nil || fromCache {
+	if _, _, fromCache, err := s.resolveStoreLibrary(request(""), "epic", acct, fetch); err != nil || fromCache {
 		t.Fatalf("first call: fromCache=%v err=%v, want a live fetch", fromCache, err)
 	}
-	games, _, fromCache, err := s.resolveStoreLibrary(request(""), "epic", fetch)
+	games, _, fromCache, err := s.resolveStoreLibrary(request(""), "epic", acct, fetch)
 	if err != nil || !fromCache || len(games) != 1 {
 		t.Fatalf("second call: fromCache=%v err=%v games=%d", fromCache, err, len(games))
 	}
@@ -428,11 +429,46 @@ func TestResolveStoreLibraryFetchesOnceThenServesCache(t *testing.T) {
 		t.Errorf("the provider was asked %d times, want 1", calls)
 	}
 	// Re-resolve is the operator's way past the cache.
-	if _, _, fc, err := s.resolveStoreLibrary(request("?refresh=1"), "epic", fetch); err != nil || fc {
+	if _, _, fc, err := s.resolveStoreLibrary(request("?refresh=1"), "epic", acct, fetch); err != nil || fc {
 		t.Fatalf("refresh call: fromCache=%v err=%v, want a live fetch", fc, err)
 	}
 	if calls != 2 {
 		t.Errorf("refresh did not re-fetch: calls = %d", calls)
+	}
+}
+
+// TestStoreLibraryCacheIsPerAccount is the reason the key is not the provider alone.
+// An instance can hold several connections for one provider and picks "the newest active
+// connection", so a provider-only key would serve one account's library to another.
+func TestStoreLibraryCacheIsPerAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	request := func() *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("GET", "/dashboard/stores/epic/library", nil)
+		return c
+	}
+	// Each account's fetch returns a different single title, so a shared key is visible.
+	first := func(context.Context) ([]store.Game, error) {
+		return []store.Game{{ID: "ns/a", Title: "Account One Game"}}, nil
+	}
+	second := func(context.Context) ([]store.Game, error) {
+		return []store.Game{{ID: "ns/b", Title: "Account Two Game"}}, nil
+	}
+
+	if _, _, fc, err := s.resolveStoreLibrary(request(), "epic", "account-one", first); err != nil || fc {
+		t.Fatalf("account one: fromCache=%v err=%v", fc, err)
+	}
+	games, _, fc, err := s.resolveStoreLibrary(request(), "epic", "account-two", second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fc {
+		t.Error("a second account must not be served the first account's cached library")
+	}
+	if len(games) != 1 || games[0].Title != "Account Two Game" {
+		t.Errorf("games = %+v, want account two's own list", games)
 	}
 }
 
@@ -442,7 +478,7 @@ func TestResolveStoreLibraryKeepsTheCacheOnFailure(t *testing.T) {
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("GET", "/dashboard/stores/epic/library", nil)
-	if _, _, _, err := s.resolveStoreLibrary(c, "epic",
+	if _, _, _, err := s.resolveStoreLibrary(c, "epic", "account-one",
 		func(context.Context) ([]store.Game, error) {
 			return []store.Game{{ID: "crab/1"}}, nil
 		}); err != nil {
@@ -453,14 +489,14 @@ func TestResolveStoreLibraryKeepsTheCacheOnFailure(t *testing.T) {
 	// discarding the last good list: an empty library is the wrong answer to give.
 	r, _ := gin.CreateTestContext(httptest.NewRecorder())
 	r.Request = httptest.NewRequest("GET", "/dashboard/stores/epic/library?refresh=1", nil)
-	if _, _, _, err := s.resolveStoreLibrary(r, "epic",
+	if _, _, _, err := s.resolveStoreLibrary(r, "epic", "account-one",
 		func(context.Context) ([]store.Game, error) {
 			return nil, errors.New("boom")
 		}); err == nil {
 		t.Error("the failure must reach the caller")
 	}
 
-	games, _, fromCache, err := s.resolveStoreLibrary(c, "epic",
+	games, _, fromCache, err := s.resolveStoreLibrary(c, "epic", "account-one",
 		func(context.Context) ([]store.Game, error) {
 			t.Error("the cached list should have served this call")
 			return nil, nil
