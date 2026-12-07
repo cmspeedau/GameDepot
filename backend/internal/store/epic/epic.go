@@ -555,8 +555,16 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 			info, _ := c.catalogNames(ctx, candidates)
 			for _, cand := range candidates {
 				item := info[cand.CatalogItemID]
-				if !catalogGameItemTypes[item.ItemType] {
-					continue // engine content, wallpapers, reward tokens, unknown ids
+				if item.Title == "" && item.AppName == "" {
+					// A keyed entry with nothing in it is Epic's null row, not a product.
+					continue
+				}
+				// An explicit non-game type is excluded. An absent itemType is not: the
+				// working client never read that field, so requiring it would drop every
+				// entitled product the moment Epic leaves it out, which is the exact
+				// failure this code exists to remove.
+				if item.ItemType != "" && !catalogGameItemTypes[item.ItemType] {
+					continue // engine content, wallpapers, reward tokens
 				}
 				// The catalog's install name is the identity the launcher records share,
 				// so this is what stops a game appearing once per source.
@@ -660,12 +668,11 @@ func (c *Client) catalogNames(ctx context.Context, items []LibraryRecord) (map[s
 		query.Set("count", strconv.Itoa(len(ids)+10))
 		query.Set("allow_unpublished", "true")
 		query.Set("allow_free", "true")
-		// Epic's catalog service is locale-gated: without country and locale the bulk
-		// answer does not come back with the titles it would otherwise give. That single
-		// omission showed up as two unrelated bugs at once — every title falling back to
-		// its sandbox name (so Satisfactory, whose install name is CrabEA, could not be
-		// found by searching for Satisfactory) and the ingest appName resolving to the
-		// catalog item id, which the assets endpoint answers 404 for.
+		// country and locale are what the live-verified implementation sends. They were
+		// added here under a wrong theory: the reason the catalog appeared to answer
+		// nothing was the response shape parsed below, not these parameters. They stay
+		// because the working client sends them and a locale-gated service is a real
+		// thing, but they are not what fixed anything.
 		query.Set("country", "US")
 		query.Set("locale", "en-US")
 		endpoint := c.cfg.CatalogURL + "/" + url.PathEscape(namespace) + "/bulk/items?" + query.Encode()
@@ -675,13 +682,16 @@ func (c *Client) catalogNames(ctx context.Context, items []LibraryRecord) (map[s
 				"namespace", namespace, "items", len(ids), "err", err)
 			return out, err
 		}
-		var parsed struct {
-			Elements []struct {
-				ID       string `json:"id"`
-				Title    string `json:"title"`
-				AppName  string `json:"appName"`
-				ItemType string `json:"itemType"`
-			} `json:"elements"`
+		// The bulk endpoint answers with an object keyed by item id, not an elements
+		// array. Reading it as {elements: [...]} decoded cleanly, produced zero rows every
+		// time, and made every namespace look like a catalog miss: no title ever came from
+		// here, so every product fell back to its sandbox name, and no appName ever came
+		// from here, so ingests queried the assets endpoint with an item id it 404s on.
+		var parsed map[string]struct {
+			Title       string `json:"title"`
+			ProductName string `json:"productName"`
+			AppName     string `json:"appName"`
+			ItemType    string `json:"itemType"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			slog.WarnContext(ctx, "epic: catalog answer did not decode for this namespace",
@@ -689,12 +699,17 @@ func (c *Client) catalogNames(ctx context.Context, items []LibraryRecord) (map[s
 				"shape", store.ResponseShape(body))
 			continue // a namespace we cannot read simply keeps its sandbox names
 		}
-		if len(parsed.Elements) == 0 {
+		for id, item := range parsed {
+			// productName is the storefront name and wins; title is the older field.
+			out[id] = catalogName{
+				Title:    firstNonEmpty(strings.TrimSpace(item.ProductName), strings.TrimSpace(item.Title)),
+				AppName:  strings.TrimSpace(item.AppName),
+				ItemType: strings.TrimSpace(item.ItemType),
+			}
+		}
+		if len(parsed) == 0 {
 			slog.WarnContext(ctx, "epic: catalog answered with no items",
 				"namespace", namespace, "asked", len(ids))
-		}
-		for _, e := range parsed.Elements {
-			out[e.ID] = catalogName{Title: e.Title, AppName: e.AppName, ItemType: e.ItemType}
 		}
 	}
 	return out, nil

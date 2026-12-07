@@ -242,7 +242,9 @@ func newLibraryStub(t *testing.T, s *libraryStub) {
 		ns = strings.TrimSuffix(ns, "/bulk/items")
 		body, ok := s.catalog[ns]
 		if !ok {
-			writeJSON(w, map[string]any{"elements": []any{}})
+			// An empty object, which is what the endpoint sends when it knows none of
+			// the ids. An {elements: []} body here would now be a shape error.
+			writeJSON(w, map[string]any{})
 			return
 		}
 		writeJSON(w, body)
@@ -347,10 +349,13 @@ func TestLibraryPagesCursorsAndFilters(t *testing.T) {
 				map[string]any{"namespace": "ns5", "catalogItemId": "item-2", "appName": "appB", "sandboxName": "Second Sandbox", "platform": "Linux"},
 			}},
 		},
+		// The bulk endpoint answers with an object keyed by item id, so the fixtures
+		// must be that shape. Written as {elements: [...]}, every test passed against a
+		// parser that could never read a real response.
 		catalog: map[string]any{
-			"ns1": map[string]any{"elements": []any{
-				map[string]any{"id": "item-hash-1", "title": "Real Title", "appName": "appA"},
-			}},
+			"ns1": map[string]any{
+				"item-hash-1": map[string]any{"title": "Real Title", "appName": "appA"},
+			},
 		},
 	}
 	newLibraryStub(t, s)
@@ -674,9 +679,9 @@ func TestBuildQueryUsesTheCatalogAppName(t *testing.T) {
 	const item = "3257e06c28764231acd93049f3774ed6"
 	s := &libraryStub{
 		auth: "Bearer test-token",
-		catalog: map[string]any{"jaguar": map[string]any{"elements": []any{
-			map[string]any{"id": item, "title": "Subnautica", "appName": "Subnautica"},
-		}}},
+		catalog: map[string]any{"jaguar": map[string]any{
+			item: map[string]any{"title": "Subnautica", "appName": "Subnautica"},
+		}},
 		asset: map[string]any{"elements": []any{
 			map[string]any{"buildVersion": "4226454", "label": "1.0"},
 		}},
@@ -739,20 +744,19 @@ func TestBuildQueryFallsBackToTheItemID(t *testing.T) {
 }
 
 // TestCatalogQuerySendsCountryAndLocale pins the parameter that made a game disappear.
-// Epic's catalog bulk answer is locale-gated; without country and locale it yields
-// nothing, so titles fall back to sandbox names and the ingest appName falls back to the
-// catalog item id that the assets endpoint answers 404 for. One missing pair of
-// parameters, two unrelated-looking symptoms.
+// TestCatalogQuerySendsCountryAndLocale pins the parameters the live-verified client
+// sends. It is not the reason titles were missing, which was the response shape; the
+// namespace here is the measured one (crab, not the fern this test once invented).
 func TestCatalogQuerySendsCountryAndLocale(t *testing.T) {
 	s := &libraryStub{
 		auth: "Bearer test-token",
 		pages: []map[string]any{{"records": []any{
-			map[string]any{"namespace": "fern", "catalogItemId": "item-crab",
+			map[string]any{"namespace": "crab", "catalogItemId": "item-crab",
 				"sandboxName": "Crab", "appName": "CrabEA", "platform": []string{"Windows"}},
 		}}},
-		catalog: map[string]any{"fern": map[string]any{"elements": []any{
-			map[string]any{"id": "item-crab", "title": "Satisfactory", "appName": "CrabEA"},
-		}}},
+		catalog: map[string]any{"crab": map[string]any{
+			"item-crab": map[string]any{"title": "Satisfactory", "appName": "CrabEA"},
+		}},
 	}
 	newLibraryStub(t, s)
 
@@ -817,22 +821,22 @@ func TestLibraryAddsEntitledProductsTheLauncherOmits(t *testing.T) {
 				"catalogItemId": "11111111111111111111111111111111", "entitlementType": "EXECUTABLE"},
 		},
 		catalog: map[string]any{
-			"crab": map[string]any{"elements": []any{
-				map[string]any{"id": "484f450430e34071b52833ac63e670d2", "title": "Satisfactory",
-					"appName": "CrabEA", "itemType": "GAME"},
-				map[string]any{"id": "8d4b4b7d0000000000000000000000crab", "title": "Satisfactory Experimental",
-					"appName": "CrabTest", "itemType": "GAME"},
-				map[string]any{"id": "d7c07d000000000000000000000000crab", "title": "Satisfactory Wallpaper",
-					"appName": "CrabWallpaper", "itemType": "OBJECT"},
-			}},
-			"jaguar": map[string]any{"elements": []any{
-				map[string]any{"id": "7e5369e3011744fabe5408c6af531063", "title": "Subnautica",
-					"appName": "Jaguar", "itemType": "GAME"},
-			}},
-			"ue": map[string]any{"elements": []any{
-				map[string]any{"id": "11111111111111111111111111111111", "title": "Unreal Engine 5.4",
-					"appName": "UE_5.4", "itemType": "GAME"},
-			}},
+			"crab": map[string]any{
+				"484f450430e34071b52833ac63e670d2": map[string]any{
+					"title": "Satisfactory", "appName": "CrabEA", "itemType": "GAME"},
+				"8d4b4b7d0000000000000000000000crab": map[string]any{
+					"title": "Satisfactory Experimental", "appName": "CrabTest", "itemType": "GAME"},
+				"d7c07d000000000000000000000000crab": map[string]any{
+					"title": "Satisfactory Wallpaper", "appName": "CrabWallpaper", "itemType": "OBJECT"},
+			},
+			"jaguar": map[string]any{
+				"7e5369e3011744fabe5408c6af531063": map[string]any{
+					"title": "Subnautica", "appName": "Jaguar", "itemType": "GAME"},
+			},
+			"ue": map[string]any{
+				"11111111111111111111111111111111": map[string]any{
+					"title": "Unreal Engine 5.4", "appName": "UE_5.4", "itemType": "GAME"},
+			},
 		},
 	}
 	newLibraryStub(t, s)
