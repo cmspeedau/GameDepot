@@ -1043,6 +1043,13 @@ func (c *Client) authorizedGet(ctx context.Context, endpoint, failure string) ([
 }
 
 // AssetInfo is one build's manifest location and chunk distribution bases.
+//
+// Epic answers the build query in two shapes. The older one carries manifestLocation,
+// distributionPoint and chunkBaseDurls on the element itself; the current one carries none
+// of them and puts the manifest at elements[].manifests[].uri with its signature in
+// queryParams. Both are read here because a real Satisfactory ingest cleared the triple,
+// returned a build, and then failed with "resolved build carries no manifest location" —
+// the field the project had always used simply is not in the response any more.
 type AssetInfo struct {
 	Label             string   `json:"label"`
 	BuildVersion      string   `json:"buildVersion"`
@@ -1053,12 +1060,95 @@ type AssetInfo struct {
 	ManifestLocation  string   `json:"manifestLocation"`
 	DistributionPoint string   `json:"distributionPoint"`
 	ChunkBaseDURLs    []string `json:"chunkBaseDurls"`
-	Elements          []struct {
-		ManifestLocation string `json:"manifestLocation"`
-		Meta             struct {
-			ChunkBaseURLs []string `json:"chunkBaseUrls"`
-		} `json:"meta"`
-	} `json:"elements"`
+
+	// Hash, Manifests and Meta sit on the build element itself: legendary's
+	// get_cdn_urls reads m_api_r['elements'][0]['manifests'][n]['uri'] and its
+	// queryParams, and this project's response decode returns exactly that element.
+	Hash      string          `json:"hash"`
+	Manifests []assetManifest `json:"manifests"`
+	Meta      struct {
+		ChunkBaseURLs []string `json:"chunkBaseUrls"`
+	} `json:"meta"`
+
+	// Elements is the older nested form, kept because the bases helper reads it. It is
+	// empty on the current response shape, which is why reading only it found no
+	// manifest for a build that Epic had just agreed to serve.
+	Elements []assetElement `json:"elements"`
+
+	// manifestURLs is every URI the response offered, in Epic's order, after the query
+	// parameters that sign each one are appended. legendary tries each in turn, and so
+	// does fetchEpicManifest: a CDN host in that list can be unreachable while the next
+	// is not.
+	manifestURLs []string
+}
+
+// assetElement is a nested build entry in the older response shape.
+type assetElement struct {
+	ManifestLocation string `json:"manifestLocation"`
+	Hash             string `json:"hash"`
+	Meta             struct {
+		ChunkBaseURLs []string `json:"chunkBaseUrls"`
+	} `json:"meta"`
+	Manifests []assetManifest `json:"manifests"`
+}
+
+// assetManifest is one signed URI the build's binary manifest can be downloaded from.
+type assetManifest struct {
+	URI         string `json:"uri"`
+	QueryParams []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"queryParams"`
+}
+
+// resolveManifestURLs collects every manifest URI the response offers, each with the query
+// parameters that sign it appended, and fills ManifestLocation when the older flat field is
+// absent.
+//
+// The URIs are manifest mirrors, not chunk bases. legendary derives base_urls from them for
+// the same reason it retries the URIs — the same bytes served from several hosts — while
+// chunk hosts come from the build's own meta.chunkBaseUrls and, failing that, the manifest.
+// Feeding a manifest directory into the chunk bases would request chunks where they are not.
+func (a *AssetInfo) resolveManifestURLs() {
+	candidates := make([]assetManifest, 0, len(a.Manifests))
+	candidates = append(candidates, a.Manifests...)
+	for _, el := range a.Elements {
+		candidates = append(candidates, el.Manifests...)
+	}
+	for _, m := range candidates {
+		uri := strings.TrimSpace(m.URI)
+		if uri == "" {
+			continue
+		}
+		if params := manifestQuery(m); params != "" {
+			if strings.Contains(uri, "?") {
+				uri += "&" + params
+			} else {
+				uri += "?" + params
+			}
+		}
+		if !containsString(a.manifestURLs, uri) {
+			a.manifestURLs = append(a.manifestURLs, uri)
+		}
+	}
+	if a.ManifestLocation == "" && len(a.manifestURLs) > 0 {
+		a.ManifestLocation = a.manifestURLs[0]
+	}
+}
+
+// manifestQuery renders an entry's queryParams as a query string. The values are part of
+// the signed URL and are never logged; they travel only in the request they sign.
+func manifestQuery(m assetManifest) string {
+	if len(m.QueryParams) == 0 {
+		return ""
+	}
+	q := url.Values{}
+	for _, p := range m.QueryParams {
+		if name := strings.TrimSpace(p.Name); name != "" {
+			q.Set(name, p.Value)
+		}
+	}
+	return q.Encode()
 }
 
 // installTarget is the triple Epic's assets endpoint validates: namespace, catalog item
@@ -1625,9 +1715,43 @@ func (c *Client) assetLookup(ctx context.Context, endpoint string) (*AssetInfo, 
 		Elements []AssetInfo `json:"elements"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Elements) == 0 {
+		slog.WarnContext(ctx, "epic: launcher assets response carried no build element",
+			"endpoint", endpoint, "bytes", len(body), "shape", store.ResponseShape(body),
+			"err", err)
 		return nil, errors.New("epic: launcher assets carried no build")
 	}
-	return &parsed.Elements[0], nil
+	asset := &parsed.Elements[0]
+	asset.resolveManifestURLs()
+	if asset.ManifestLocation == "" {
+		// The build was served and named, so the triple is right; what is missing is a
+		// place to get the manifest from. Naming the fields Epic actually sent is the
+		// difference between a shape this code has not learned and an outage.
+		slog.WarnContext(ctx, "epic: launcher build offers no manifest to download",
+			"endpoint", endpoint, "build", asset.BuildVersion, "label", asset.Label,
+			"element_fields", jsonFieldNames(body, "elements", 0))
+	}
+	return asset, nil
+}
+
+// jsonFieldNames reports the key names of the object at body[field][index], falling back to
+// the response's own top-level keys.
+//
+// Names only, never values: a manifest URI is signed, and a signed URL in a log is a
+// credential that grants a download. The names are still the diagnosis, because they say
+// which shape Epic sent when the one this code reads was not in it.
+func jsonFieldNames(body []byte, field string, index int) []string {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		return []string{"(not a JSON object)"}
+	}
+	var list []json.RawMessage
+	if err := json.Unmarshal(top[field], &list); err == nil && index < len(list) {
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(list[index], &keys); err == nil {
+			return sortedKeys(keys)
+		}
+	}
+	return sortedKeys(top)
 }
 
 // resolveBuild finds the asset entry for a product and reports the triple it asked with.
@@ -1906,6 +2030,9 @@ func epicChunkBases(asset *AssetInfo) []string {
 	for _, u := range asset.ChunkBaseDURLs {
 		add(u)
 	}
+	for _, u := range asset.Meta.ChunkBaseURLs {
+		add(u)
+	}
 	for i := range asset.Elements {
 		for _, u := range asset.Elements[i].Meta.ChunkBaseURLs {
 			add(u)
@@ -1919,13 +2046,37 @@ func epicChunkBases(asset *AssetInfo) []string {
 // to the same envelope the decoder accepts, so a hostile or corrupt response cannot make
 // the ingest buffer without limit.
 func (c *Client) fetchEpicManifest(ctx context.Context, asset *AssetInfo) ([]byte, error) {
-	target := asset.ManifestLocation
-	if target == "" {
+	// Epic offers several signed manifest URIs per build and legendary tries each in
+	// turn, because one CDN host can be unreachable while the next serves the same
+	// bytes. The URIs are never logged: each one carries its own signature.
+	targets := asset.manifestURLs
+	if len(targets) == 0 && asset.ManifestLocation != "" {
+		targets = []string{asset.ManifestLocation}
+	}
+	if len(targets) == 0 {
 		return nil, errors.New("epic: resolved build carries no manifest location")
 	}
+	var lastErr error
+	for i, target := range targets {
+		body, err := c.fetchOneManifest(ctx, target)
+		if err == nil {
+			return body, nil
+		}
+		if errors.Is(err, store.ErrReauth) {
+			return nil, err // every mirror answers the same way to a dead token
+		}
+		lastErr = err
+		slog.WarnContext(ctx, "epic: manifest URL failed, trying the next one Epic offered",
+			"attempt", i+1, "mirrors", len(targets), "err", err)
+	}
+	return nil, lastErr
+}
+
+// fetchOneManifest downloads the build manifest from one signed URI.
+func (c *Client) fetchOneManifest(ctx context.Context, target string) ([]byte, error) {
 	u, err := url.Parse(target)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, fmt.Errorf("epic: manifest location %q is not an http(s) URL", target)
+		return nil, errors.New("epic: manifest location is not an http(s) URL")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {

@@ -521,6 +521,154 @@ func TestLatestBuildUsesAsset(t *testing.T) {
 	}
 }
 
+// TestManifestURLsComeFromTheCurrentResponseShape is the shape Epic serves today, read from
+// legendary's get_cdn_urls: the build element carries hash, meta.chunkBaseUrls and a
+// manifests list of URIs each signed through queryParams — and no manifestLocation at all.
+// A real Satisfactory ingest cleared the triple, got a build back, and then died on
+// "resolved build carries no manifest location" because only the older field was read.
+func TestManifestURLsComeFromTheCurrentResponseShape(t *testing.T) {
+	asset := &AssetInfo{
+		BuildVersion: "523335.628",
+		Manifests: []assetManifest{{
+			URI: "https://cdn.example.com/Manifest_523335.bin",
+			QueryParams: []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			}{{Name: "X-Amz-Signature", Value: "deadbeef"}, {Name: "aws-token", Value: "t-1"}},
+		}, {
+			URI: "https://backup.example.com/Manifest_523335.bin",
+		}},
+	}
+	asset.resolveManifestURLs()
+
+	want := "https://cdn.example.com/Manifest_523335.bin?X-Amz-Signature=deadbeef&aws-token=t-1"
+	if asset.ManifestLocation != want {
+		t.Errorf("manifest location = %q, want the first URI with its signature appended: %q",
+			asset.ManifestLocation, want)
+	}
+	if len(asset.manifestURLs) != 2 {
+		t.Fatalf("manifest URLs = %v, want both mirrors offered", asset.manifestURLs)
+	}
+	// Manifest URIs are mirrors of the manifest, not chunk hosts. Treating a manifest's
+	// directory as a chunk base makes the ingest request chunks where they are not and it
+	// reads back as a size mismatch, because the path serves the manifest instead.
+	if len(asset.ChunkBaseDURLs) != 0 {
+		t.Errorf("chunk bases = %v, want none: chunks come from meta.chunkBaseUrls", asset.ChunkBaseDURLs)
+	}
+}
+
+// TestChunkBasesComeFromTheBuildMeta pins where the current response shape puts the CDN
+// mirrors for chunks: on the build element's meta, not on the manifest URIs.
+func TestChunkBasesComeFromTheBuildMeta(t *testing.T) {
+	asset := &AssetInfo{
+		Meta: struct {
+			ChunkBaseURLs []string `json:"chunkBaseUrls"`
+		}{ChunkBaseURLs: []string{"https://cdn.example.com/"}},
+	}
+	got := epicChunkBases(asset)
+	if len(got) != 1 || got[0] != "https://cdn.example.com" {
+		t.Errorf("chunk bases = %v, want the meta entry with its trailing slash removed", got)
+	}
+}
+
+// TestOlderFlatManifestLocationStillResolves keeps the shape the project read before this:
+// Epic serves both, and a build that names its location outright must not be second-guessed
+// because the newer field is absent.
+func TestOlderFlatManifestLocationStillResolves(t *testing.T) {
+	asset := &AssetInfo{ManifestLocation: "https://cdn.example.com/Manifest_15.bin"}
+	asset.resolveManifestURLs()
+	if asset.ManifestLocation != "https://cdn.example.com/Manifest_15.bin" {
+		t.Errorf("manifest location = %q, want the value Epic sent untouched", asset.ManifestLocation)
+	}
+}
+
+// TestAcquireFollowsEveryManifestURIEpicOffers covers the retry legendary does: the first
+// mirror can be unreachable while the next serves the same bytes, so one failure is not the
+// build's failure.
+func TestAcquireFollowsEveryManifestURIEpicOffers(t *testing.T) {
+	chunkBody := []byte("epic chunk payload")
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+	}
+	newLibraryStub(t, s)
+	// The first URI points at a path this stub does not serve, so it answers 404; the
+	// second is the manifest handler.
+	s.asset = map[string]any{"elements": []any{map[string]any{
+		"buildVersion": "4226454", "label": "Live-Windows", "hash": "bld-hash",
+		"manifests": []any{
+			map[string]any{"uri": s.server.URL + "/gone/Manifest_1.bin"},
+			map[string]any{"uri": s.server.URL + "/manifest/Manifest_1.bin",
+				"queryParams": []any{map[string]any{"name": "sig", "value": "abc"}}},
+		},
+		"meta": map[string]any{"chunkBaseUrls": []any{s.server.URL + "/chunk/"}},
+	}}}
+	s.chunk = chunkBody
+	m := EpicManifestMeta{
+		DataVersion: 0, FeatureLevel: 17, AppName: "AppOne", BuildVersion: "4226454",
+		LaunchExe: "Game/App.exe",
+	}
+	files := []EpicManifestFile{{
+		Path: "Game/App.exe", Sha1: hexSHA1(make([]byte, 20)), Flags: epicUnixExecutable,
+		ChunkParts: []EpicManifestChunkPart{{
+			Guid:   [4]uint32{0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00},
+			Offset: 0, Size: uint32(len(chunkBody)), FileOffset: 0}},
+		FileSize: int64(len(chunkBody)),
+	}}
+	s.manifest = epicManifest(m, files)
+
+	result, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: t.TempDir(), Platform: "windows",
+	})
+	if err != nil {
+		t.Fatalf("the second manifest URI must be tried after the first fails: %v", err)
+	}
+	if result.Files != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// TestAcquireReportsNoManifestWithTheFieldsEpicSent keeps the failure informative now that
+// the triple itself is accepted: the answer must say what the build element did carry, not
+// just that something was missing.
+func TestAcquireReportsNoManifestWithTheFieldsEpicSent(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1", "appName": "AppOne"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+	}
+	newLibraryStub(t, s)
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(prev)
+
+	_, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: t.TempDir(), Platform: "windows",
+	})
+	if err == nil {
+		t.Fatal("a build with no manifest anywhere must not acquire")
+	}
+	if !strings.Contains(err.Error(), "no manifest location") {
+		t.Errorf("err = %v", err)
+	}
+	for _, want := range []string{"element_fields", "buildVersion"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log missing %q, want the field names Epic sent:\n%s", want, logs.String())
+		}
+	}
+	// Names only: a manifest URI is signed, so its value in a log is a credential.
+	if strings.Contains(logs.String(), "uri=") {
+		t.Errorf("log carries a manifest URI value:\n%s", logs.String())
+	}
+}
+
 func TestAcquireFetchesDecodesAndStagesEpicBuild(t *testing.T) {
 	chunkBody := []byte("epic chunk payload")
 	s := &libraryStub{
