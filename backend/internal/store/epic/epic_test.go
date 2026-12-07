@@ -201,6 +201,10 @@ type libraryStub struct {
 	// Epic answers it with a bare array; the wrapped form is also accepted, so both are
 	// exercised by passing either shape here.
 	ownedAssets any
+	// assetsByPlatform serves a distinct list per platform (keyed by the path segment,
+	// e.g. "Windows"), which is what the library now builds its game list and its
+	// per-title platforms from. A platform absent here answers an empty list.
+	assetsByPlatform map[string]any
 }
 
 func newLibraryStub(t *testing.T, s *libraryStub) {
@@ -260,6 +264,17 @@ func newLibraryStub(t *testing.T, s *libraryStub) {
 	mux.HandleFunc("/launcher/api/public/assets/", func(w http.ResponseWriter, r *http.Request) {
 		s.calls = append(s.calls, r.URL.Path+"?"+r.URL.RawQuery)
 		if !s.checkAuth(w, r) {
+			return
+		}
+		// Per-platform lists take precedence: which platforms a title appears on is
+		// itself under test now that the library is built from these rows.
+		if s.assetsByPlatform != nil {
+			platform := strings.TrimPrefix(r.URL.Path, "/launcher/api/public/assets/")
+			if body, ok := s.assetsByPlatform[platform]; ok {
+				writeJSON(w, body)
+				return
+			}
+			writeJSON(w, []any{})
 			return
 		}
 		if s.ownedAssets == nil {
@@ -1585,6 +1600,241 @@ func TestInstallNameRefusesWhenReleaseInfoIsNameless(t *testing.T) {
 		if strings.Contains(c, "/assets/v2/platform/") {
 			t.Errorf("a nameless item still asked Epic with %q; the id must not be used as an app name", c)
 		}
+	}
+}
+
+// TestLibraryListsInstallableGamesFromTheAssetList is the model legendary actually uses:
+// get_game_and_dlc_list builds its list from the launcher asset rows, titles them from the
+// catalog, and never consults entitlements for the list at all. Measured on the operator's
+// account, crab's two assets are two games — Satisfactory and Satisfactory Experimental —
+// and the namespace's one AUDIENCE entitlement is neither, so it must not appear as a third
+// row that no Epic response can make ingestable.
+func TestLibraryListsInstallableGamesFromTheAssetList(t *testing.T) {
+	const (
+		entitlement = "484f450430e34071b52833ac63e670d2"
+		assetItem   = "b915dfe8dcf74770841c82a4162dc954"
+		testItem    = "ef4a63daa7d4420e91420a72050be89d"
+	)
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{{
+			"id": "2963ca792d8944bc9df15dc364078d65", "entitlementName": entitlement,
+			"catalogItemId": entitlement, "namespace": "crab", "entitlementType": "AUDIENCE",
+		}},
+		assetsByPlatform: map[string]any{"Windows": []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab", "catalogItemId": assetItem,
+				"buildVersion": "523335.628", "labelName": "Live-Windows"},
+			map[string]any{"appName": "CrabTest", "namespace": "crab", "catalogItemId": testItem,
+				"buildVersion": "523335.628", "labelName": "Live-Windows"},
+		}},
+		catalog: map[string]any{"crab": map[string]any{
+			// The measured row for the entitlement id: it resolves, and its title is the
+			// internal offer name. Without this entry the row would be dropped as a
+			// catalog miss and the test would pass without exercising the skip.
+			entitlement: map[string]any{"title": "SatisfactoryEarlyAccessAudience",
+				"itemType": "DURABLE"},
+			assetItem: map[string]any{"id": assetItem, "title": "Satisfactory",
+				"itemType": "DURABLE"},
+			testItem: map[string]any{"productName": "Satisfactory Experimental",
+				"itemType": "DURABLE"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]string{}
+	for _, g := range games {
+		byID[g.ID] = g.Title
+	}
+	if len(games) != 2 {
+		t.Fatalf("games = %+v, want the two installable titles and nothing else", games)
+	}
+	if byID["crab/"+assetItem] != "Satisfactory" {
+		t.Errorf("games = %v, want crab/%s titled Satisfactory", byID, assetItem)
+	}
+	if byID["crab/"+testItem] != "Satisfactory Experimental" {
+		t.Errorf("games = %v, want the experimental build listed as its own game", byID)
+	}
+	if _, ok := byID["crab/"+entitlement]; ok {
+		t.Errorf("the AUDIENCE grant is listed as a third game: %v", byID)
+	}
+}
+
+// TestLibraryPlatformsComeFromTheAssetLists pins the other half of legendary's rule, which
+// filters its list by "platform in app_assets": a title is offered where it has a build and
+// nowhere else. Before this, platforms came only from library records, which omit entitled
+// games entirely — so an installable title either inherited another row's platforms or fell
+// back to being offered all three.
+func TestLibraryPlatformsComeFromTheAssetLists(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{{
+			"entitlementName": "e1", "catalogItemId": "e1", "namespace": "nsa",
+		}},
+		assetsByPlatform: map[string]any{
+			"Windows": []any{
+				map[string]any{"appName": "Both", "namespace": "nsa", "catalogItemId": "i-both"},
+				map[string]any{"appName": "WinOnly", "namespace": "nsa", "catalogItemId": "i-win"},
+			},
+			"Mac": []any{
+				map[string]any{"appName": "Both", "namespace": "nsa", "catalogItemId": "i-both"},
+			},
+		},
+		catalog: map[string]any{"nsa": map[string]any{
+			"i-both": map[string]any{"title": "Both Platforms", "itemType": "DURABLE"},
+			"i-win":  map[string]any{"title": "Windows Only", "itemType": "DURABLE"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"nsa/i-both": "macos,windows",
+		"nsa/i-win":  "windows",
+	}
+	got := map[string]string{}
+	for _, g := range games {
+		got[g.ID] = strings.Join(g.Platforms, ",")
+	}
+	for id, platforms := range want {
+		if got[id] != platforms {
+			t.Errorf("%s platforms = %q, want %q (all games: %v)", id, got[id], platforms, got)
+		}
+	}
+}
+
+// TestLibraryExcludesDLCAndMods matches legendary's split, which files an item with a
+// mainGameItem under its base game and drops anything categorised as mods. GameDepot has no
+// DLC grouping to file them under, so both must simply not present as games: an add-on has
+// no build of its own, and offering Ingest on one is how a task fails with no build.
+func TestLibraryExcludesDLCAndMods(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{{
+			"entitlementName": "e1", "catalogItemId": "e1", "namespace": "nsa",
+		}},
+		assetsByPlatform: map[string]any{"Windows": []any{
+			map[string]any{"appName": "Base", "namespace": "nsa", "catalogItemId": "i-base"},
+			map[string]any{"appName": "Pack", "namespace": "nsa", "catalogItemId": "i-dlc"},
+			map[string]any{"appName": "Mod", "namespace": "nsa", "catalogItemId": "i-mods"},
+		}},
+		catalog: map[string]any{"nsa": map[string]any{
+			"i-base": map[string]any{"title": "Base Game", "itemType": "DURABLE"},
+			"i-dlc": map[string]any{"title": "Base Game - Pack", "itemType": "DURABLE",
+				"mainGameItem": map[string]any{"id": "i-base"}},
+			"i-mods": map[string]any{"title": "Base Game - Mods", "itemType": "DURABLE",
+				"categories": []any{
+					map[string]any{"path": "mods", "name": "Mods"},
+					map[string]any{"path": "games", "name": "Games"},
+				}},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 || games[0].ID != "nsa/i-base" {
+		t.Fatalf("games = %+v, want only the base game", games)
+	}
+	for _, g := range games {
+		if g.Title == "Base Game - Pack" || g.Title == "Base Game - Mods" {
+			t.Errorf("%q listed as a game; DLC and mods are not", g.Title)
+		}
+	}
+}
+
+// TestIngestOfAnAssetListedTitleNeedsNoResolution is the point of the whole change. The
+// product id the page now offers came from the same list the build query is keyed on, so
+// the triple is known without joining anything, and the entitlement id never enters the
+// request.
+func TestIngestOfAnAssetListedTitleNeedsNoResolution(t *testing.T) {
+	const assetItem = "b915dfe8dcf74770841c82a4162dc954"
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{{
+			"entitlementName": "484f450430e34071b52833ac63e670d2",
+			"catalogItemId":   "484f450430e34071b52833ac63e670d2",
+			"namespace":       "crab", "entitlementType": "AUDIENCE",
+		}},
+		assetsByPlatform: map[string]any{"Windows": []any{
+			map[string]any{"appName": "CrabEA", "namespace": "crab", "catalogItemId": assetItem},
+		}},
+		catalog: map[string]any{"crab": map[string]any{
+			assetItem: map[string]any{"title": "Satisfactory", "itemType": "DURABLE"},
+		}},
+		asset: map[string]any{"elements": []any{
+			map[string]any{"buildVersion": "523335.628", "label": "Live-Windows"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	info, err := s.client().LatestBuild(context.Background(), "crab/"+assetItem, "windows")
+	if err != nil {
+		t.Fatalf("an asset-listed title must ingest directly: %v", err)
+	}
+	if info.ID != "523335.628" {
+		t.Fatalf("info = %+v", info)
+	}
+	var asked string
+	for _, c := range s.calls {
+		if strings.Contains(c, "/assets/v2/platform/") {
+			asked = c
+		}
+	}
+	for _, want := range []string{"/namespace/crab/", "/catalogItem/" + assetItem, "/app/CrabEA/", "/label/Live"} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("assets request %q missing %q", asked, want)
+		}
+	}
+	if strings.Contains(asked, "484f4504") {
+		t.Errorf("assets request %q still carries the entitlement id", asked)
+	}
+}
+
+// TestAssetRowWithoutACatalogEntryStillLists is why the null-row drop had to learn about
+// installable rows. The catalog is where a title comes from, and legendary warns and titles
+// an app "Unknown" rather than losing it — a launcher asset row is Epic's own statement that
+// this account can install this app, and a catalog miss says nothing about ownership. Under
+// the entitlement path the same absence dropped the row outright.
+func TestAssetRowWithoutACatalogEntryStillLists(t *testing.T) {
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		pages: []map[string]any{{"records": []any{}}},
+		entitlements: []map[string]any{{
+			"entitlementName": "e1", "catalogItemId": "e1", "namespace": "nsa",
+		}},
+		assetsByPlatform: map[string]any{"Windows": []any{
+			map[string]any{"appName": "MysteryApp", "namespace": "nsa", "catalogItemId": "i-unknown"},
+		}},
+		// The namespace answers for a different item, so this row has no catalog entry.
+		catalog: map[string]any{"nsa": map[string]any{
+			"other": map[string]any{"title": "Other", "itemType": "DURABLE"},
+		}},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 || games[0].ID != "nsa/i-unknown" {
+		t.Fatalf("games = %+v, want the installable row listed despite the catalog miss", games)
+	}
+	// Named by its install name, which is the only thing Epic did supply.
+	if games[0].Title != "MysteryApp" {
+		t.Errorf("title = %q, want the install name as the fallback", games[0].Title)
 	}
 }
 

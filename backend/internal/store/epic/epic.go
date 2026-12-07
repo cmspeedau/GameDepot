@@ -552,7 +552,10 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 	// title tonight was argued from partial evidence and three of them were wrong; these
 	// counts say which stage dropped it, in one line, without naming anything.
 	var entitled, candidates, added, droppedNull, droppedNotGame, droppedDuplicate, catalogHits int
+	var droppedDLC, droppedMods int
+	var assetRows, coveredNamespaces int
 	var candidatesList []LibraryRecord
+	assetPlatforms := map[string][]string{}
 	// itemTypes counts the catalog's item type values, so the enum is learned from the
 	// provider instead of assumed. Keys are provider vocabulary, not account data.
 	itemTypes := map[string]int{}
@@ -562,7 +565,18 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 		slog.WarnContext(ctx, "epic: entitlements unavailable, the library may be short", "err", err)
 	} else if len(ents) > 0 {
 		entitled = len(ents)
-		candidatesList = make([]LibraryRecord, 0, len(ents))
+		// Which namespaces the account owns is the whole use an entitlement row has: it
+		// carries no install name, no title, and nothing Epic sends links its item id to
+		// the launcher's. The asset list does both jobs, so it is the game list.
+		entitledNS := make(map[string]bool, len(ents))
+		for _, e := range ents {
+			if e.Namespace != "" && !isRuntime(e.EntitlementName, e.Namespace) {
+				entitledNS[e.Namespace] = true
+			}
+		}
+		rows, listPlatforms := installableGames(c.installableAssets(ctx), entitledNS)
+		assetRows, assetPlatforms = len(rows), listPlatforms
+		candidatesList = make([]LibraryRecord, 0, len(rows)+len(ents))
 		seen := make(map[string]bool, len(games)*2)
 		for _, g := range games {
 			seen[g.ID] = true
@@ -572,12 +586,27 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 				seen[r.Namespace+"|"+r.AppName] = true
 			}
 		}
+		covered := make(map[string]bool, len(rows))
+		assetName := make(map[string]string, len(rows))
+		for _, r := range rows {
+			covered[r.Namespace] = true
+			assetName[r.Namespace+"/"+r.CatalogItemID] = r.AppName
+			candidatesList = append(candidatesList, r)
+		}
+		coveredNamespaces = len(covered)
 		for _, e := range ents {
 			// The entitlement's own type is not the test. Satisfactory is granted as
 			// AUDIENCE, and reward rows of that type number in the dozens on a real
 			// account, so filtering on entitlementType drops games while keeping grants.
 			// The catalog item's itemType is what says "this is a playable product".
 			if isRuntime(e.EntitlementName, e.Namespace) || e.Namespace == "" || e.CatalogItemID == "" {
+				continue
+			}
+			// A namespace the asset list covers is already accounted for. Its entitlements
+			// are grants for those same installs — crab's one AUDIENCE row is Satisfactory
+			// — or add-ons with no build of their own, and listing the grant as well puts
+			// the game on the page twice with one of the two rows impossible to ingest.
+			if covered[e.Namespace] {
 				continue
 			}
 			if seen[e.Namespace+"/"+e.CatalogItemID] {
@@ -590,14 +619,19 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 			})
 		}
 		if len(candidatesList) > 0 {
-			// One bulk call per namespace. This is also where the install appName comes
-			// from for these rows, which the entitlement payload does not carry: for
-			// Satisfactory it arrives as a bare hash and the catalog answers CrabEA.
+			// One bulk call per namespace, for both sources: it is the display title for
+			// an asset row and the only name an entitlement-only row can ever get.
 			info, _ := c.catalogNames(ctx, candidatesList)
 			catalogHits = len(info)
 			for _, cand := range candidatesList {
 				item := info[cand.CatalogItemID]
-				if item.Title == "" && item.AppName == "" && !item.Undecodable {
+				// An asset row is already an installable product — Epic's own list pairs it
+				// with an install name, an item id and a build. A catalog miss must not
+				// remove it, which is what this path did to entitled rows it could not
+				// name. Only a row that is neither named here nor installable is Epic's
+				// null entry.
+				installable := assetName[cand.Namespace+"/"+cand.CatalogItemID] != ""
+				if item.Title == "" && item.AppName == "" && !item.Undecodable && !installable {
 					// A keyed entry with nothing in it is Epic's null row, not a product.
 					// An undecodable entry is different: the entitlement proves ownership,
 					// so it is listed under the name the entitlement carries.
@@ -619,21 +653,51 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 					droppedNotGame++
 					continue
 				}
-				// The catalog's install name is the identity the launcher records share,
-				// so this is what stops a game appearing once per source.
-				name := cand.Namespace + "|" + item.AppName
-				if item.AppName != "" && seen[name] {
+				// DLC and mod content are not games. legendary files the first under its
+				// base game and drops the second outright; this page has no grouping to
+				// put DLC in, so listing it as a title would only offer an ingest of an
+				// add-on with no build of its own. mainGameItem is the marker, not
+				// itemType — that vocabulary is DURABLE and CONSUMABLE and says nothing
+				// about being a game.
+				if item.MainGameID != "" {
+					droppedDLC++
+					continue
+				}
+				if item.IsMods {
+					droppedMods++
+					continue
+				}
+				// The install name is the identity the launcher record, the asset row and
+				// the catalog all agree on, so it is what stops one game listing twice.
+				// An entitlement row carries no install name — its entitlementName is a
+				// bare hash equal to its item id — so the catalog's is the only one it has.
+				installName := firstNonEmpty(item.AppName, assetName[cand.Namespace+"/"+cand.CatalogItemID])
+				if installName != "" && seen[cand.Namespace+"|"+installName] {
 					droppedDuplicate++
 					continue
 				}
-				seen[name] = true
+				seen[cand.Namespace+"|"+installName] = true
 				seen[cand.Namespace+"/"+cand.CatalogItemID] = true
 				added++
-				games = append(games, store.Game{
+				game := store.Game{
 					ID: cand.Namespace + "/" + cand.CatalogItemID,
+					// The entitlement's own name is the last thing standing between an
+					// undecodable catalog row and a bare hex id on the page: ownership is
+					// known even when the description failed. It is never used as the
+					// install name above, because it is a hash, not a name.
 					Title: firstNonEmpty(item.Title, strings.TrimSpace(cand.SandboxName),
-						cand.AppName, cand.CatalogItemID),
-				})
+						installName, cand.AppName, cand.CatalogItemID),
+				}
+				// Which platforms a title can be installed on is answered by the asset
+				// lists themselves, exactly as legendary filters its list by
+				// "platform in app_assets". A row from any other source keeps the platforms
+				// its library records reported, and a row with none offers all three.
+				if ps, ok := assetPlatforms[game.ID]; ok {
+					game.Platforms = ps
+				} else if ps, ok := platforms[game.ID]; ok {
+					game.Platforms = ps
+				}
+				games = append(games, game)
 			}
 		}
 	}
@@ -650,11 +714,15 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 	slog.InfoContext(ctx, "epic library assembled",
 		"launcher_records", len(records),
 		"launcher_listed", len(keep),
+		"asset_rows", assetRows,
+		"covered_namespaces", coveredNamespaces,
 		"entitlements", entitled,
 		"candidates", candidates,
 		"catalog_resolved", catalogHits,
 		"added", added,
 		"dropped_null", droppedNull,
+		"dropped_dlc", droppedDLC,
+		"dropped_mods", droppedMods,
 		"dropped_not_game", droppedNotGame,
 		"dropped_duplicate", droppedDuplicate,
 		"item_types", strings.Join(types, " "),
@@ -730,6 +798,14 @@ type catalogName struct {
 	// so the caller can distinguish "the provider says nothing" from "the provider said
 	// something we cannot read": the second is still an owned product.
 	Undecodable bool
+	// MainGameID is set when the item is downloadable content for another product. Epic
+	// marks that with a mainGameItem on the catalog row and nothing else — legendary's
+	// is_dlc is exactly `'mainGameItem' in metadata` — so DLC is listed under its base
+	// game rather than as a game.
+	MainGameID string
+	// IsMods marks an item Epic's own categories list as mod content, which legendary
+	// excludes from the game list outright.
+	IsMods bool
 }
 
 // catalogWorkers bounds how many namespaces are looked up at once. An account with 96
@@ -834,6 +910,11 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 			AppName     string           `json:"appName"`
 			ItemType    string           `json:"itemType"`
 			ReleaseInfo []catalogRelease `json:"releaseInfo"`
+			// Read as raw JSON, then field by field. These two decide whether a product is
+			// shown at all, so an unexpected shape must not cost the item its title the way
+			// a declared struct did for releaseInfo's platform and customAttributes.
+			MainGameItem json.RawMessage `json:"mainGameItem"`
+			Categories   json.RawMessage `json:"categories"`
 		}
 		if err := json.Unmarshal(raw, &item); err != nil {
 			undecoded++
@@ -847,9 +928,11 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 		}
 		// productName is the storefront name and wins; title is the older field.
 		out[id] = catalogName{
-			Title:    firstNonEmpty(strings.TrimSpace(item.ProductName), strings.TrimSpace(item.Title)),
-			AppName:  installName(item.AppName, item.ReleaseInfo),
-			ItemType: strings.TrimSpace(item.ItemType),
+			Title:      firstNonEmpty(strings.TrimSpace(item.ProductName), strings.TrimSpace(item.Title)),
+			AppName:    installName(item.AppName, item.ReleaseInfo),
+			ItemType:   strings.TrimSpace(item.ItemType),
+			MainGameID: mainGameID(item.MainGameItem),
+			IsMods:     hasModCategory(item.Categories),
 		}
 	}
 	if undecoded > 0 {
@@ -860,11 +943,48 @@ func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []s
 		slog.WarnContext(ctx, "epic: catalog answered with no items",
 			"namespace", namespace, "asked", len(ids))
 	}
-	if len(parsed) == 0 {
-		slog.WarnContext(ctx, "epic: catalog answered with no items",
-			"namespace", namespace, "asked", len(ids))
-	}
 	return out, nil
+}
+
+// mainGameID returns the product an item is downloadable content for, or "" when the item
+// is a base game. Epic marks DLC with a mainGameItem object on the catalog row and with
+// nothing else, which is the whole of legendary's is_dlc test.
+//
+// An unreadable shape answers "" rather than failing: the cost of guessing wrong here is
+// one extra row on the library page, and the cost of dropping a game is the bug this
+// project has spent two days on.
+func mainGameID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var item struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(item.ID)
+}
+
+// hasModCategory reports whether Epic's categories list marks this item as mod content,
+// which legendary keeps out of its game list entirely. The path is the stable field; the
+// display name varies by locale.
+func hasModCategory(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var list []struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return false
+	}
+	for _, c := range list {
+		if strings.EqualFold(strings.TrimSpace(c.Path), "mods") {
+			return true
+		}
+	}
+	return false
 }
 
 // catalogRelease is one releaseInfo entry, reduced to the fields this project reads.
@@ -1368,6 +1488,105 @@ func (c *Client) OwnedAssets(ctx context.Context, platform string) ([]OwnedAsset
 			err, len(body), store.ResponseShape(body))
 	}
 	return wrapped.Elements, nil
+}
+
+// installableAssets lists what the account can install on each platform Epic publishes a
+// launcher catalogue for.
+//
+// This is Heroic's model, measured on this machine: the asset list is the game list, and
+// the entitlement service only says which namespaces the account owns. Each row carries
+// namespace, catalog item id and install name together — the exact triple the build query
+// validates — so a game listed from here is ingestable with no resolution at all. That is
+// why it replaces joining entitlement ids to install names: no Epic response supports that
+// join, which three live runs and this account's own caches now agree on.
+//
+// A platform whose list cannot be fetched is reported and left out; the others still answer.
+func (c *Client) installableAssets(ctx context.Context) map[string][]OwnedAsset {
+	platforms := []string{"Windows", "Mac", "Linux"}
+	out := make(map[string][]OwnedAsset, len(platforms))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, p := range platforms {
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			assets, err := c.OwnedAssets(ctx, p)
+			if err != nil {
+				slog.WarnContext(ctx, "epic: launcher asset list unavailable for this platform",
+					"platform", p, "err", err)
+				return
+			}
+			if len(assets) == 0 {
+				slog.WarnContext(ctx, "epic: launcher asset list came back empty for this platform",
+					"platform", p)
+			}
+			mu.Lock()
+			out[p] = assets
+			mu.Unlock()
+		}(p)
+	}
+	wg.Wait()
+	return out
+}
+
+// installableGames reduces per-platform asset lists to one row per installable title, with
+// the platforms it appeared on.
+//
+// Only namespaces the account holds an entitlement in are considered, because the asset
+// list is Epic's whole catalogue for a platform rather than a purchase list: on the
+// measured account it holds 3046 rows across 96 namespaces while the library is a fraction
+// of that. Epic's own launcher machinery is excluded by the same test the library records
+// use, so the engine builds and UE_ samples cannot return as games.
+//
+// The first item id seen for an install name is kept, and platforms are collected in sorted
+// order, so two runs over the same account produce the same rows.
+func installableGames(byPlatform map[string][]OwnedAsset, entitled map[string]bool) (
+	[]LibraryRecord, map[string][]string) {
+	keys := make([]string, 0, len(byPlatform))
+	for p := range byPlatform {
+		keys = append(keys, p)
+	}
+	sort.Strings(keys)
+
+	order := make([]string, 0, 128)
+	rows := make(map[string]LibraryRecord, 128)
+	platforms := make(map[string]map[string]bool, 128)
+	for _, p := range keys {
+		for _, a := range byPlatform[p] {
+			name := strings.TrimSpace(a.AppName)
+			if name == "" || a.CatalogItemID == "" || !entitled[a.Namespace] {
+				continue
+			}
+			if isRuntime(name, a.Namespace) {
+				continue
+			}
+			key := a.Namespace + "|" + name
+			if _, ok := rows[key]; !ok {
+				rows[key] = LibraryRecord{
+					Namespace: a.Namespace, CatalogItemID: a.CatalogItemID, AppName: name,
+				}
+				order = append(order, key)
+			}
+			if platforms[key] == nil {
+				platforms[key] = map[string]bool{}
+			}
+			if canonical := canonicalPlatform(p); canonical != "" {
+				platforms[key][canonical] = true
+			}
+		}
+	}
+	out := make([]LibraryRecord, 0, len(order))
+	byID := make(map[string][]string, len(order))
+	for _, key := range order {
+		out = append(out, rows[key])
+		list := make([]string, 0, len(platforms[key]))
+		for p := range platforms[key] {
+			list = append(list, p)
+		}
+		sort.Strings(list)
+		byID[rows[key].Namespace+"/"+rows[key].CatalogItemID] = list
+	}
+	return out, byID
 }
 
 // assetLookup performs one launcher-assets request. A 404 is nil, nil: no build for that
