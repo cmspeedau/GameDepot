@@ -651,3 +651,76 @@ func TestAcquireNeedsStagingDir(t *testing.T) {
 		t.Fatalf("err = %v, want a config error", err)
 	}
 }
+
+// TestParseGogInfoRealTimberbornDocument uses the launch document exactly as it arrived
+// inside our own depot for GOG product 1711765822, build 60267632298634993, recorded
+// December 2026. It is the case the synthetic fixtures do not cover: two playTasks in
+// category "game" that share one executable and differ only by arguments. A dedupe keyed
+// on the executable collapses this to a single launch option, and the one that survives
+// is whichever the provider happened to list last.
+func TestParseGogInfoRealTimberbornDocument(t *testing.T) {
+	blob := []byte(`{
+    "buildId": "60267632298634993",
+    "clientId": "53875484372047004",
+    "gameId": "1711765822",
+    "language": "English",
+    "languages": [
+        "en-US"
+    ],
+    "name": "Timberborn",
+    "osBitness": [
+        "64"
+    ],
+    "playTasks": [
+        {
+            "category": "game",
+            "isPrimary": true,
+            "languages": [
+                "en-US"
+            ],
+            "name": "Timberborn",
+            "osBitness": [
+                "64"
+            ],
+            "path": "Timberborn.exe",
+            "type": "FileTask"
+        },
+        {
+            "arguments": "-safe",
+            "category": "game",
+            "languages": [
+                "en-US"
+            ],
+            "name": "Timberborn - Safe Mode",
+            "osBitness": [
+                "64"
+            ],
+            "path": "Timberborn.exe",
+            "type": "FileTask"
+        }
+    ],
+    "rootGameId": "1711765822",
+    "version": 1
+}`)
+	dir, launches, err := ParseGogInfo(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != "" {
+		t.Errorf("installDirectory = %q, want empty: this document declares none", dir)
+	}
+	if len(launches) != 2 {
+		t.Fatalf("launches = %d %+v, want both Timberborn and Timberborn - Safe Mode", len(launches), launches)
+	}
+	if launches[0].Name != "Timberborn" || strings.Join(launches[0].Args, " ") != "" {
+		t.Errorf("primary launch = %+v, want Timberborn with no arguments", launches[0])
+	}
+	if launches[1].Name != "Timberborn - Safe Mode" || strings.Join(launches[1].Args, " ") != "-safe" {
+		t.Errorf("safe mode = %+v, want -safe", launches[1])
+	}
+	for _, l := range launches {
+		if l.Exe != "Timberborn.exe" {
+			t.Errorf("exe = %q, want Timberborn.exe", l.Exe)
+		}
+	}
+}

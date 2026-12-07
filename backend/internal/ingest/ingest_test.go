@@ -171,6 +171,48 @@ func newGameProvider() *fakeProvider {
 	}
 }
 
+// TestLaunchWithoutArgumentsIsStillWritten pins the bug that left a real GOG title with
+// only its "Safe Mode" option: a launch task that declares no arguments arrives as a nil
+// slice, sqlc sends that as SQL NULL, and launches.arguments is NOT NULL, so the insert
+// was rejected and the only trace was a warning line that died with the container.
+func TestLaunchWithoutArgumentsIsStillWritten(t *testing.T) {
+	rec := &recorder{}
+	staging := t.TempDir()
+	depotRoot := t.TempDir()
+	svc := NewService(rec, staging, depotRoot)
+	provider := newGameProvider()
+	provider.launches = []store.Launch{
+		{Name: "Timberborn", Exe: "Timberborn.exe"},
+		{Name: "Timberborn - Safe Mode", Exe: "Timberborn.exe", Args: []string{"-safe"}},
+	}
+
+	if _, err := svc.Run(context.Background(), provider, Options{
+		Provider: "gog", ProductID: "1711765822", Title: "Timberborn",
+		Platform: "windows", StagingRoot: staging, DepotRoot: depotRoot,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Both options share one executable and differ only by arguments: nothing here may
+	// key on the executable.
+	if len(rec.launches) != 2 {
+		t.Fatalf("wrote %d launch rows, want both: %+v", len(rec.launches), rec.launches)
+	}
+	for _, l := range rec.launches {
+		if l.Arguments == nil {
+			t.Errorf("launch %q passed a nil Arguments slice, which Postgres rejects", l.Name)
+		}
+	}
+	if got := len(rec.launches[0].Arguments); got != 0 {
+		t.Errorf("primary arguments has %d entries, want none", got)
+	}
+	if s := strings.Join(rec.launches[1].Arguments, " "); s != "-safe" {
+		t.Errorf("safe mode arguments = %q, want -safe", s)
+	}
+	if rec.launches[0].Name != "Timberborn" {
+		t.Errorf("first launch name = %q, want the primary option first", rec.launches[0].Name)
+	}
+}
+
 func TestRunPublishesAcquiredTree(t *testing.T) {
 	rec := &recorder{}
 	staging := t.TempDir()

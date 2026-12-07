@@ -200,16 +200,26 @@ func (s *Service) Run(ctx context.Context, p store.Provider, opts Options) (Resu
 		if launch.Exe == "" {
 			continue
 		}
+		// arguments is NOT NULL and sqlc always names the column, so a nil slice arrives
+		// as SQL NULL and the insert is rejected; the DEFAULT '{}' only applies when the
+		// column is omitted. A launch option with no arguments is the normal case, and
+		// losing it silently is what left Timberborn with only "Safe Mode" in the
+		// library. Providers hand back nil here whenever the launch document declares
+		// none, so the fix belongs at the write, not in each adapter.
+		args := launch.Args
+		if args == nil {
+			args = []string{}
+		}
 		if _, err := s.q.CreateLaunch(ctx, db.CreateLaunchParams{
 			ID:         pgtype.UUID{Bytes: uuid.New(), Valid: true},
 			VersionID:  pgtype.UUID{Bytes: versionID, Valid: true},
 			Platform:   platform,
 			Name:       firstNonEmpty(launch.Name, "Play"),
 			Executable: launch.Exe,
-			Arguments:  launch.Args,
+			Arguments:  args,
 		}); err != nil {
 			slog.WarnContext(ctx, "ingest: launch entry rejected",
-				"version", versionID.String(), "exe", launch.Exe, "err", err)
+				"version", versionID.String(), "name", launch.Name, "exe", launch.Exe, "err", err)
 		}
 	}
 
