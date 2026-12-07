@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -265,4 +266,56 @@ func TestListIsSafeWhileTasksRun(t *testing.T) {
 	}
 	wg.Wait()
 	close(release)
+}
+
+// chanHandler captures log records for a test that must observe a goroutine's logging.
+type chanHandler struct{ ch chan slog.Record }
+
+func (chanHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h chanHandler) Handle(_ context.Context, r slog.Record) error {
+	h.ch <- r
+	return nil
+}
+func (h chanHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h chanHandler) WithGroup(string) slog.Handler      { return h }
+
+// TestTaskFailureIsLogged guards the gap that made a failed ingest undiagnosable: the
+// error lived only on an in-memory task page, so the log showed a 302 and nothing else.
+func TestTaskFailureIsLogged(t *testing.T) {
+	records := make(chan slog.Record, 64)
+	prev := slog.Default()
+	slog.SetDefault(slog.New(chanHandler{records}))
+	defer slog.SetDefault(prev)
+
+	r := New()
+	boom := errors.New("staging write refused")
+	task := r.StartFor("ingest", "gog:1001:windows", uuid.Nil,
+		func(context.Context, *Task) error { return boom })
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case rec := <-records:
+			if rec.Message != "task failed" {
+				continue
+			}
+			got := map[string]string{}
+			rec.Attrs(func(a slog.Attr) bool {
+				got[a.Key] = a.Value.String()
+				return true
+			})
+			if got["kind"] != "ingest" || got["target"] != "gog:1001:windows" {
+				t.Errorf("log identifies %v, want kind=ingest target=gog:1001:windows", got)
+			}
+			if got["task_id"] != task.ID.String() {
+				t.Errorf("log task_id = %q, want %q", got["task_id"], task.ID)
+			}
+			if !strings.Contains(got["err"], boom.Error()) {
+				t.Errorf("log err = %q, want it to contain %q", got["err"], boom)
+			}
+			return
+		case <-deadline:
+			t.Fatal("a failed task logged nothing")
+		}
+	}
 }

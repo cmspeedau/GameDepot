@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -152,6 +153,11 @@ func (r *Registry) StartFor(kind, target string, owner uuid.UUID, fn func(contex
 	go func() {
 		if err := fn(ctx, t); err != nil {
 			t.Fail(err)
+			// The failure is otherwise only visible on a task page that lives in this
+			// process and disappears on restart, so a background job could die with no
+			// trace in the log at all. That is what made a failed ingest undiagnosable.
+			slog.Error("task failed",
+				"task_id", t.ID.String(), "kind", t.Kind, "target", t.Target, "err", err.Error())
 			return
 		}
 		t.Done()
