@@ -191,6 +191,10 @@ type libraryStub struct {
 	auth      string
 	manifest  []byte // binary build manifest served under /manifest/
 	chunk     []byte // content served under /chunk/
+	// entitlements is served only when set, so the tests that stub just the library
+	// keep exercising exactly the code path they always did.
+	entitlements []map[string]any
+	accountID    string
 }
 
 func newLibraryStub(t *testing.T, s *libraryStub) {
@@ -209,6 +213,23 @@ func newLibraryStub(t *testing.T, s *libraryStub) {
 			return
 		}
 		writeJSON(w, s.pages[page])
+	})
+	mux.HandleFunc("/entitlement/api/account/", func(w http.ResponseWriter, r *http.Request) {
+		s.calls = append(s.calls, r.URL.Path+"?"+r.URL.RawQuery)
+		if !s.checkAuth(w, r) {
+			return
+		}
+		if s.entitlements == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		// One page of rows is enough for these tests; a second page is served empty so a
+		// paging bug cannot loop.
+		if atoiSafe(r.URL.Query().Get("start")) > 0 {
+			writeJSON(w, []map[string]any{})
+			return
+		}
+		writeJSON(w, s.entitlements)
 	})
 	mux.HandleFunc("/catalog/api/shared/namespace/", func(w http.ResponseWriter, r *http.Request) {
 		// The query is recorded as well as the path: Epic's catalog service is
@@ -261,13 +282,24 @@ func (s *libraryStub) checkAuth(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *libraryStub) client() *Client {
-	return NewClient(Config{
+	cfg := Config{
 		LibraryURL: s.server.URL + "/library/api/public/items",
 		CatalogURL: s.server.URL + "/catalog/api/shared/namespace",
 		AssetsURL:  s.server.URL + "/launcher/api/public/assets/v2/platform",
 		OAuthURL:   s.server.URL + "/token",
 		HTTPClient: s.server.Client(),
-	}, Tokens{AccessToken: "test-token"})
+	}
+	tokens := Tokens{AccessToken: "test-token"}
+	// Only wired when a test asks for it, so the library-only tests keep taking exactly
+	// the path they took before the entitlement union existed.
+	if s.entitlements != nil {
+		cfg.EntitlementsURL = s.server.URL + "/entitlement/api/account"
+		tokens.AccountID = s.accountID
+		if tokens.AccountID == "" {
+			tokens.AccountID = "account-under-test"
+		}
+	}
+	return NewClient(cfg, tokens)
 }
 
 func atoiSafe(s string) int {
@@ -749,6 +781,98 @@ func TestCatalogQuerySendsCountryAndLocale(t *testing.T) {
 		"allow_free=true", "id=item-crab"} {
 		if !strings.Contains(query, want) {
 			t.Errorf("catalog query %q missing %q", query, want)
+		}
+	}
+}
+
+// TestLibraryAddsEntitledProductsTheLauncherOmits is the coverage fix, and the shapes are
+// the measured ones. Epic's launcher library did not list Satisfactory on this account;
+// the entitlement service carries it as a single AUDIENCE row whose entitlementName is a
+// bare hash. The install name CrabEA and the fact that it is a game both come from the
+// catalog item, which is why the predicate is the item's itemType and not the
+// entitlement's type.
+func TestLibraryAddsEntitledProductsTheLauncherOmits(t *testing.T) {
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		pages: []map[string]any{{"records": []any{
+			map[string]any{"namespace": "jaguar", "catalogItemId": "3257e06c28764231acd93049f3774ed6",
+				"appName": "Jaguar", "sandboxName": "Subnautica", "platform": []string{"Windows"}},
+		}}},
+		entitlements: []map[string]any{
+			// The real Satisfactory grant: AUDIENCE, machine-named, and a game.
+			{"entitlementName": "484f450430e34071b52833ac63e670d2", "namespace": "crab",
+				"catalogItemId": "484f450430e34071b52833ac63e670d2", "entitlementType": "AUDIENCE"},
+			{"entitlementName": "8d4b4b7d0000000000000000000000crab", "namespace": "crab",
+				"catalogItemId": "8d4b4b7d0000000000000000000000crab", "entitlementType": "AUDIENCE"},
+			// Same namespace, not a playable product.
+			{"entitlementName": "d7c07d000000000000000000000000crab", "namespace": "crab",
+				"catalogItemId": "d7c07d000000000000000000000000crab", "entitlementType": "ADDON"},
+			// Subnautica's own grant, in the entitlement id space and typed EXECUTABLE.
+			// It resolves to the same install name the launcher record already carries, so
+			// it must not produce a second row.
+			{"entitlementName": "7e5369e3011744fabe5408c6af531063", "namespace": "jaguar",
+				"catalogItemId": "7e5369e3011744fabe5408c6af531063", "entitlementType": "EXECUTABLE"},
+			// Epic's own machinery, which no catalog answer should rescue.
+			{"entitlementName": "UE_5.4", "namespace": "ue",
+				"catalogItemId": "11111111111111111111111111111111", "entitlementType": "EXECUTABLE"},
+		},
+		catalog: map[string]any{
+			"crab": map[string]any{"elements": []any{
+				map[string]any{"id": "484f450430e34071b52833ac63e670d2", "title": "Satisfactory",
+					"appName": "CrabEA", "itemType": "GAME"},
+				map[string]any{"id": "8d4b4b7d0000000000000000000000crab", "title": "Satisfactory Experimental",
+					"appName": "CrabTest", "itemType": "GAME"},
+				map[string]any{"id": "d7c07d000000000000000000000000crab", "title": "Satisfactory Wallpaper",
+					"appName": "CrabWallpaper", "itemType": "OBJECT"},
+			}},
+			"jaguar": map[string]any{"elements": []any{
+				map[string]any{"id": "7e5369e3011744fabe5408c6af531063", "title": "Subnautica",
+					"appName": "Jaguar", "itemType": "GAME"},
+			}},
+			"ue": map[string]any{"elements": []any{
+				map[string]any{"id": "11111111111111111111111111111111", "title": "Unreal Engine 5.4",
+					"appName": "UE_5.4", "itemType": "GAME"},
+			}},
+		},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]string{}
+	for _, g := range games {
+		byID[g.ID] = g.Title
+	}
+	want := map[string]string{
+		"jaguar/3257e06c28764231acd93049f3774ed6": "Subnautica",
+		"crab/484f450430e34071b52833ac63e670d2":   "Satisfactory",
+		"crab/8d4b4b7d0000000000000000000000crab": "Satisfactory Experimental",
+	}
+	if len(games) != len(want) {
+		t.Fatalf("games = %+v, want the three above", games)
+	}
+	for id, title := range want {
+		if byID[id] != title {
+			t.Errorf("row %s = %q, want %q", id, byID[id], title)
+		}
+	}
+	// A wallpaper grant, an engine row and Subnautica's second identity must all be absent.
+	for _, bad := range []string{
+		"crab/d7c07d000000000000000000000000crab", // itemType OBJECT
+		"ue/11111111111111111111111111111111",     // runtime namespace
+		"jaguar/7e5369e3011744fabe5408c6af531063", // same install name twice
+	} {
+		if _, ok := byID[bad]; ok {
+			t.Errorf("%s must not be listed", bad)
+		}
+	}
+	// An entitlement-sourced product has no launcher platform list. The page reads that
+	// as "any platform", so it must stay empty rather than be invented.
+	for _, g := range games {
+		if strings.HasPrefix(g.ID, "crab/") && len(g.Platforms) != 0 {
+			t.Errorf("%s platforms = %v, want none reported", g.ID, g.Platforms)
 		}
 	}
 }

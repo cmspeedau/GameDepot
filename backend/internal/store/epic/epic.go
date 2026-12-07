@@ -50,19 +50,27 @@ const (
 type Config struct {
 	OAuthURL   string // account-public-service: token exchange and refresh
 	LibraryURL string // library-service: the product records with titles
-	CatalogURL string // catalog-service: names, in bulk per namespace
-	AssetsURL  string // launcher-public-service: build manifest location + chunk bases
-	HTTPClient *http.Client
-	Timeout    time.Duration
+	// EntitlementsURL is the account's owned-products list, which is what Heroic and
+	// legendary read. It is a different set from LibraryURL: measured on a real account,
+	// the launcher library omitted Satisfactory (namespace crab, app CrabEA) while the
+	// entitlements carried it, and the two id spaces differ for the same game.
+	EntitlementsURL string // entitlement-service: owned products, keyed by accountId
+	CatalogURL      string // catalog-service: names, in bulk per namespace
+	AssetsURL       string // launcher-public-service: build manifest location + chunk bases
+	HTTPClient      *http.Client
+	Timeout         time.Duration
 }
 
 func DefaultConfig() Config {
 	return Config{
 		OAuthURL:   "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/token",
 		LibraryURL: "https://library-service.live.use1a.on.epicgames.com/library/api/public/items",
-		CatalogURL: "https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace",
-		AssetsURL:  "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/public/assets/v2/platform",
-		Timeout:    30 * time.Second,
+		// The host the live-verified predecessor used; legendary and Heroic read the
+		// same endpoint. The path is /{accountId}/entitlements.
+		EntitlementsURL: "https://entitlement-public-service-prod08.ol.epicgames.com/entitlement/api/account",
+		CatalogURL:      "https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace",
+		AssetsURL:       "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/public/assets/v2/platform",
+		Timeout:         30 * time.Second,
 	}
 }
 
@@ -274,6 +282,12 @@ func (c *Client) Refresh(ctx context.Context) (Tokens, error) {
 // --- library ---
 
 // Entitlement is one row from Epic's entitlement service.
+//
+// displayName is null for every row on a real account, live-verified, so this endpoint
+// answers what is owned and says nothing about names; the catalog service supplies those.
+// Note the id space: catalogItemId here is the *entitlement* id, which is what the catalog
+// indexes, and it is a different value from the launcher item id a library record carries
+// for the same game.
 type Entitlement struct {
 	ID              string `json:"id"`
 	EntitlementName string `json:"entitlementName"`
@@ -328,8 +342,53 @@ type Item struct {
 	Platforms     []string
 }
 
-// gameEntitlementTypes are the entitlement types that read as titles.
-var gameEntitlementTypes = map[string]bool{"EXECUTABLE": true, "BASE_GAME": true, "ADDON": true}
+// entitlementPages bounds the ownership walk. Epic pages at 1000 and a decade of free
+// giveaways stays far below this, but a misread page size must not loop forever.
+const entitlementPages = 10
+
+// entitlements lists what the account owns. It is skipped entirely when no entitlements
+// endpoint is configured, which is how the tests that only stub the library keep working.
+func (c *Client) entitlements(ctx context.Context) ([]Entitlement, error) {
+	if c.cfg.EntitlementsURL == "" {
+		return nil, nil
+	}
+	if strings.TrimSpace(c.tokens.AccountID) == "" {
+		// Epic scopes entitlements to an account id, and it is not derivable from the
+		// bearer token. A connection made before the id was captured simply gets the
+		// launcher library, which is what it gets today.
+		slog.WarnContext(ctx, "epic: no account id on the connection, entitlements skipped")
+		return nil, nil
+	}
+	var out []Entitlement
+	for page := 0; page < entitlementPages; page++ {
+		start := page * 1000
+		endpoint := fmt.Sprintf("%s/%s/entitlements?start=%d&count=1000",
+			c.cfg.EntitlementsURL, url.PathEscape(c.tokens.AccountID), start)
+		body, err := c.authorizedGet(ctx, endpoint, "Epic entitlements request failed")
+		if err != nil {
+			return nil, err
+		}
+		var rows []Entitlement
+		if err := json.Unmarshal(body, &rows); err != nil {
+			return nil, fmt.Errorf("epic: entitlements response was not readable: %w (%d bytes, %s)",
+				err, len(body), store.ResponseShape(body))
+		}
+		out = append(out, rows...)
+		if len(rows) < 1000 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// catalogGameItemTypes are catalog item types that are a playable product rather than
+// engine content, a wallpaper or a reward token.
+//
+// This replaced an entitlementType filter, which cannot work: Satisfactory is granted as
+// AUDIENCE on a real account, and the predecessor's own notes record dozens of AUDIENCE
+// reward rows on a hundred-entitlement account. entitlementType describes the grant;
+// the catalog item's itemType describes the product.
+var catalogGameItemTypes = map[string]bool{"GAME": true}
 
 // epicProductIDPattern matches the <namespace>/<catalogItemId> pair acquisition needs.
 var epicProductIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
@@ -421,11 +480,12 @@ func listable(items []LibraryRecord) []LibraryRecord {
 
 // Library returns the account's games.
 //
-// The library service is the spine: entitlements answer what is entitled and say nothing
-// about names (live-verified: displayName is null for every row, purchased titles
-// included), while library records carry the install appName and sandboxName. Titles come
-// from the catalog service where it answers, with the record's own name as the free
-// second source.
+// The launcher library is the spine because it carries the install appName and
+// sandboxName, but it is not the whole account: entitlements answer what is owned and say
+// nothing about names (live-verified: displayName is null for every row, purchased titles
+// included), and on the operator's account the launcher omitted Satisfactory entirely.
+// So the list is the union, and names come from the catalog service where it answers, with
+// the record's own name as the free second source.
 func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 	records, err := c.libraryRecords(ctx)
 	if err != nil {
@@ -449,6 +509,72 @@ func (c *Client) Library(ctx context.Context) ([]store.Game, error) {
 			Platforms: platforms[r.Namespace+"/"+r.CatalogItemID],
 		})
 	}
+
+	// The launcher library is not the whole account. Measured on a real account it did
+	// not mention Satisfactory (namespace crab, install name CrabEA) while the
+	// entitlement service listed it, and Heroic builds its 122-game list from
+	// entitlements. Adding the entitled products the launcher omitted is what makes this
+	// page complete. Their names resolve where the launcher rows' do not: the catalog
+	// indexes the entitlement id, not the launcher item id.
+	ents, err := c.entitlements(ctx)
+	if err != nil {
+		// Worth a line rather than silence: the result is a shorter list than the
+		// account actually has, and nothing on the page would say so.
+		slog.WarnContext(ctx, "epic: entitlements unavailable, the library may be short", "err", err)
+	} else if len(ents) > 0 {
+		seen := make(map[string]bool, len(games)*2)
+		for _, g := range games {
+			seen[g.ID] = true
+		}
+		for _, r := range keep {
+			if r.AppName != "" {
+				seen[r.Namespace+"|"+r.AppName] = true
+			}
+		}
+		candidates := make([]LibraryRecord, 0, len(ents))
+		for _, e := range ents {
+			// The entitlement's own type is not the test. Satisfactory is granted as
+			// AUDIENCE, and reward rows of that type number in the dozens on a real
+			// account, so filtering on entitlementType drops games while keeping grants.
+			// The catalog item's itemType is what says "this is a playable product".
+			if isRuntime(e.EntitlementName, e.Namespace) || e.Namespace == "" || e.CatalogItemID == "" {
+				continue
+			}
+			if seen[e.Namespace+"/"+e.CatalogItemID] {
+				continue
+			}
+			candidates = append(candidates, LibraryRecord{
+				Namespace: e.Namespace, CatalogItemID: e.CatalogItemID,
+				AppName: e.EntitlementName, SandboxName: e.DisplayName,
+			})
+		}
+		if len(candidates) > 0 {
+			// One bulk call per namespace. This is also where the install appName comes
+			// from for these rows, which the entitlement payload does not carry: for
+			// Satisfactory it arrives as a bare hash and the catalog answers CrabEA.
+			info, _ := c.catalogNames(ctx, candidates)
+			for _, cand := range candidates {
+				item := info[cand.CatalogItemID]
+				if !catalogGameItemTypes[item.ItemType] {
+					continue // engine content, wallpapers, reward tokens, unknown ids
+				}
+				// The catalog's install name is the identity the launcher records share,
+				// so this is what stops a game appearing once per source.
+				name := cand.Namespace + "|" + item.AppName
+				if item.AppName != "" && seen[name] {
+					continue
+				}
+				seen[name] = true
+				seen[cand.Namespace+"/"+cand.CatalogItemID] = true
+				games = append(games, store.Game{
+					ID: cand.Namespace + "/" + cand.CatalogItemID,
+					Title: firstNonEmpty(item.Title, strings.TrimSpace(cand.SandboxName),
+						cand.AppName, cand.CatalogItemID),
+				})
+			}
+		}
+	}
+
 	return games, nil
 }
 
@@ -511,6 +637,10 @@ func jsonKeys(body []byte) string {
 type catalogName struct {
 	Title   string
 	AppName string
+	// ItemType is what separates a playable product from engine content, a wallpaper or a
+	// reward token. Epic's entitlementType describes the grant, not the item, so this is
+	// the only field that tells us whether an entitlement is a game.
+	ItemType string
 }
 
 // catalogNames resolves titles in one bulk call per namespace. The ids are Epic's
@@ -547,9 +677,10 @@ func (c *Client) catalogNames(ctx context.Context, items []LibraryRecord) (map[s
 		}
 		var parsed struct {
 			Elements []struct {
-				ID      string `json:"id"`
-				Title   string `json:"title"`
-				AppName string `json:"appName"`
+				ID       string `json:"id"`
+				Title    string `json:"title"`
+				AppName  string `json:"appName"`
+				ItemType string `json:"itemType"`
 			} `json:"elements"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
@@ -563,7 +694,7 @@ func (c *Client) catalogNames(ctx context.Context, items []LibraryRecord) (map[s
 				"namespace", namespace, "asked", len(ids))
 		}
 		for _, e := range parsed.Elements {
-			out[e.ID] = catalogName{Title: e.Title, AppName: e.AppName}
+			out[e.ID] = catalogName{Title: e.Title, AppName: e.AppName, ItemType: e.ItemType}
 		}
 	}
 	return out, nil
