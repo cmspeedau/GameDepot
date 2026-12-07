@@ -37,6 +37,10 @@ type Server struct {
 	tasks     *tasks.Registry
 	secrets   *secrets.Box
 	ingestSvc *ingest.Service
+	// libraries caches each provider's resolved product list. Epic's takes one catalog
+	// request per namespace, which is minutes of work for a large collection, so it is
+	// reused until it expires or an operator asks for it again.
+	libraries *libraryCache
 	metadata  metadata.Provider
 	// providers lists every enabled source in dashboard order, the default first, so the
 	// lookup panel can offer a choice without a request ever naming something unconfigured.
@@ -46,7 +50,8 @@ type Server struct {
 }
 
 func New(cfg config.Config, pool *pgxpool.Pool) *Server {
-	s := &Server{cfg: cfg, pool: pool, db: db.New(pool), sessions: auth.NewSessionManager(pool), limiter: auth.NewRateLimiter(), tasks: tasks.New()}
+	s := &Server{cfg: cfg, pool: pool, db: db.New(pool), sessions: auth.NewSessionManager(pool),
+		limiter: auth.NewRateLimiter(), tasks: tasks.New(), libraries: &libraryCache{}}
 
 	// The sealing key is optional for the rest of the server; store routes refuse to
 	// run without it. config.Load has already rejected a malformed key and a store

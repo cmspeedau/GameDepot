@@ -2,6 +2,9 @@ package server
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -377,5 +380,127 @@ func TestEpicClientTokensCarryTheAccountID(t *testing.T) {
 	// stored value comes from.
 	if got := epicClientTokens("a", "r", "account-123", 0).AccountID; got != "account-123" {
 		t.Errorf("renewed client AccountID = %q, want it kept", got)
+	}
+}
+
+func TestLibraryCacheExpires(t *testing.T) {
+	c := &libraryCache{}
+	if _, ok := c.get("epic"); ok {
+		t.Fatal("an empty cache must miss")
+	}
+	at := c.put("epic", []store.Game{{ID: "crab/1", Title: "Satisfactory"}})
+	got, ok := c.get("epic")
+	if !ok || len(got.games) != 1 || !got.fetchedAt.Equal(at) {
+		t.Fatalf("cache = %+v, want the entry just stored", got)
+	}
+	// Age it by hand rather than sleeping four hours.
+	c.mu.Lock()
+	c.entries["epic"] = cachedLibrary{games: got.games, fetchedAt: time.Now().Add(-storeLibraryTTL - time.Minute)}
+	c.mu.Unlock()
+	if _, ok := c.get("epic"); ok {
+		t.Error("an entry older than the TTL must miss")
+	}
+}
+
+func TestResolveStoreLibraryFetchesOnceThenServesCache(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	calls := 0
+	fetch := func(context.Context) ([]store.Game, error) {
+		calls++
+		return []store.Game{{ID: "crab/1", Title: "Satisfactory"}}, nil
+	}
+	request := func(query string) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("GET", "/dashboard/stores/epic/library"+query, nil)
+		return c
+	}
+
+	if _, _, fromCache, err := s.resolveStoreLibrary(request(""), "epic", fetch); err != nil || fromCache {
+		t.Fatalf("first call: fromCache=%v err=%v, want a live fetch", fromCache, err)
+	}
+	games, _, fromCache, err := s.resolveStoreLibrary(request(""), "epic", fetch)
+	if err != nil || !fromCache || len(games) != 1 {
+		t.Fatalf("second call: fromCache=%v err=%v games=%d", fromCache, err, len(games))
+	}
+	if calls != 1 {
+		t.Errorf("the provider was asked %d times, want 1", calls)
+	}
+	// Re-resolve is the operator's way past the cache.
+	if _, _, fc, err := s.resolveStoreLibrary(request("?refresh=1"), "epic", fetch); err != nil || fc {
+		t.Fatalf("refresh call: fromCache=%v err=%v, want a live fetch", fc, err)
+	}
+	if calls != 2 {
+		t.Errorf("refresh did not re-fetch: calls = %d", calls)
+	}
+}
+
+func TestResolveStoreLibraryKeepsTheCacheOnFailure(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("GET", "/dashboard/stores/epic/library", nil)
+	if _, _, _, err := s.resolveStoreLibrary(c, "epic",
+		func(context.Context) ([]store.Game, error) {
+			return []store.Game{{ID: "crab/1"}}, nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A provider outage on an explicit re-resolve must surface the error without
+	// discarding the last good list: an empty library is the wrong answer to give.
+	r, _ := gin.CreateTestContext(httptest.NewRecorder())
+	r.Request = httptest.NewRequest("GET", "/dashboard/stores/epic/library?refresh=1", nil)
+	if _, _, _, err := s.resolveStoreLibrary(r, "epic",
+		func(context.Context) ([]store.Game, error) {
+			return nil, errors.New("boom")
+		}); err == nil {
+		t.Error("the failure must reach the caller")
+	}
+
+	games, _, fromCache, err := s.resolveStoreLibrary(c, "epic",
+		func(context.Context) ([]store.Game, error) {
+			t.Error("the cached list should have served this call")
+			return nil, nil
+		})
+	if err != nil || !fromCache || len(games) != 1 {
+		t.Errorf("after a failed refresh: fromCache=%v err=%v games=%d", fromCache, err, len(games))
+	}
+}
+
+func TestStoreRefreshHeaderLabelsTheList(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), nil)
+	games := []store.Game{{ID: "crab/1", Title: "Satisfactory"}}
+
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "stores_epic.html", gin.H{
+		"Games": games, "CSRF": "t", "Provider": "epic",
+		"FetchedAt": time.Now(), "FromCache": true,
+	}); err != nil {
+		t.Fatalf("cached header: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Cached list, resolved", "Re-resolve",
+		`hx-get="/dashboard/stores/epic/library?refresh=1"`,
+		`hx-target="#epic-library"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("cached list header missing %q", want)
+		}
+	}
+
+	buf.Reset()
+	if err := s.templates.ExecuteTemplate(&buf, "stores_epic.html", gin.H{
+		"Games": games, "CSRF": "t", "Provider": "epic",
+		"FetchedAt": time.Now(), "FromCache": false,
+	}); err != nil {
+		t.Fatalf("fresh header: %v", err)
+	}
+	if strings.Contains(buf.String(), "Cached list") {
+		t.Error("a freshly resolved list must not claim to be cached")
 	}
 }

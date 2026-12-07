@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +34,69 @@ type storeView struct {
 	NeedsReauth bool
 	ExpiresAt   string
 	UpdatedAt   string
+}
+
+// storeLibraryTTL bounds how long a resolved provider list is reused.
+//
+// Epic's answer costs one catalog request per namespace: 96 namespaces for a
+// 660-entitlement account, measured at 40 to 47 seconds for the page. A collection of
+// 500 games has more, and re-walking it on every load is not acceptable, so the result is
+// cached per provider for this long and the page says when it was resolved. Ownership does
+// not change minute to minute, and Re-resolve bypasses the cache when it has.
+const storeLibraryTTL = 4 * time.Hour
+
+type cachedLibrary struct {
+	games     []store.Game
+	fetchedAt time.Time
+}
+
+// libraryCache is process-local, like the task registry. A restart empties it, which is
+// the same trade this instance already makes elsewhere and the page does not hide.
+type libraryCache struct {
+	mu      sync.Mutex
+	entries map[string]cachedLibrary
+}
+
+func (c *libraryCache) get(provider string) (cachedLibrary, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[provider]
+	if !ok || time.Since(e.fetchedAt) > storeLibraryTTL {
+		return cachedLibrary{}, false
+	}
+	return e, true
+}
+
+func (c *libraryCache) put(provider string, games []store.Game) time.Time {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]cachedLibrary{}
+	}
+	c.entries[provider] = cachedLibrary{games: games, fetchedAt: now}
+	return now
+}
+
+// resolveStoreLibrary serves one provider's list, from cache when it is fresh. The bool
+// says whether the rows came from cache, so the page can label them instead of implying
+// they were just fetched.
+//
+// A failed fetch leaves the previous answer in place until it expires: a provider outage
+// is not a reason to show an operator a library of nothing.
+func (s *Server) resolveStoreLibrary(c *gin.Context, provider string,
+	fetch func(context.Context) ([]store.Game, error)) ([]store.Game, time.Time, bool, error) {
+
+	if c.Query("refresh") != "1" {
+		if e, ok := s.libraries.get(provider); ok {
+			return e.games, e.fetchedAt, true, nil
+		}
+	}
+	games, err := fetch(c.Request.Context())
+	if err != nil {
+		return nil, time.Time{}, false, err
+	}
+	return games, s.libraries.put(provider, games), false, nil
 }
 
 // storesReady reports whether the store surface can work. A credential key is the whole
@@ -198,7 +262,7 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 		s.render(c, "stores_ubisoft.html", gin.H{"Error": "No Ubisoft connection. Connect an account first."})
 		return
 	}
-	games, err := client.Library(c.Request.Context())
+	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "ubisoft", client.Library)
 	if err != nil {
 		msg := "Library fetch failed"
 		if errors.Is(err, store.ErrReauth) {
@@ -217,7 +281,12 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 		seen[g.ID] = true
 		items = append(items, g)
 	}
-	s.render(c, "stores_ubisoft.html", gin.H{"Games": items})
+	s.render(c, "stores_ubisoft.html", gin.H{
+		"Games":     items,
+		"FetchedAt": fetchedAt,
+		"FromCache": fromCache,
+		"Provider":  "ubisoft",
+	})
 }
 
 // handleUbisoftIngest registers an owned Ubisoft title as a store_client game.
@@ -405,7 +474,7 @@ func (s *Server) handleEpicLibrary(c *gin.Context) {
 		s.render(c, "stores_epic.html", gin.H{"Error": "No Epic connection. Connect an account first."})
 		return
 	}
-	games, err := client.Library(c.Request.Context())
+	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "epic", client.Library)
 	if err != nil {
 		if errors.Is(err, store.ErrReauth) {
 			s.markStoreConnectionError(c.Request.Context(), "epic")
@@ -413,7 +482,12 @@ func (s *Server) handleEpicLibrary(c *gin.Context) {
 		s.render(c, "stores_epic.html", gin.H{"Error": "Epic library request failed: " + err.Error()})
 		return
 	}
-	s.render(c, "stores_epic.html", gin.H{"Games": games})
+	s.render(c, "stores_epic.html", gin.H{
+		"Games":     games,
+		"FetchedAt": fetchedAt,
+		"FromCache": fromCache,
+		"Provider":  "epic",
+	})
 }
 
 // handleEpicIngest queues one Epic product for acquisition through the same ingest
@@ -516,7 +590,7 @@ func (s *Server) handleGogLibrary(c *gin.Context) {
 		s.render(c, "stores_library.html", gin.H{"Error": "No GOG connection. Connect an account first."})
 		return
 	}
-	games, err := client.Library(c.Request.Context())
+	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "gog", client.Library)
 	if err != nil {
 		msg := "Library fetch failed"
 		if errors.Is(err, store.ErrReauth) {
@@ -535,7 +609,12 @@ func (s *Server) handleGogLibrary(c *gin.Context) {
 		seen[g.ID] = true
 		items = append(items, g)
 	}
-	s.render(c, "stores_library.html", gin.H{"Games": items})
+	s.render(c, "stores_library.html", gin.H{
+		"Games":     items,
+		"FetchedAt": fetchedAt,
+		"FromCache": fromCache,
+		"Provider":  "gog",
+	})
 }
 
 // handleGogIngest queues one product for acquisition. The task row is the job record:

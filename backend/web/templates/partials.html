@@ -89,3 +89,23 @@
 {{if .Flash}}<div class="mb-4 rounded-lg border border-lime-500/30 bg-lime-500/10 px-4 py-3 text-sm text-lime-200 shadow-sm">{{.Flash}}</div>{{end}}
 {{if .Error}}<div class="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200 shadow-sm">{{.Error}}</div>{{end}}
 {{end}}
+
+{{define "store_refresh"}}
+<!-- A provider list is expensive to build: Epic needs one catalog request per namespace,
+     which measured 40 to 47 seconds for one account. The list is cached for four hours and
+     the page says where what it shows came from, rather than letting an operator read a
+     stale list as live truth, or wait a minute for one they already have. -->
+<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+  <p class="text-xs text-zinc-500">
+    {{if .FromCache}}
+      Cached list, resolved {{if not .FetchedAt.IsZero}}{{.FetchedAt.Format "2 Jan 2006, 15:04"}}{{end}}.
+      Reused for up to 4 hours.
+    {{else}}
+      Resolved just now. Reused for up to 4 hours.
+    {{end}}
+  </p>
+  <a hx-get="/dashboard/stores/{{.Provider}}/library?refresh=1"
+     hx-target="#{{.Provider}}-library" hx-swap="innerHTML"
+     class="rounded border border-zinc-700 px-3 py-1 text-xs text-zinc-400 transition-colors hover:border-lime-500 hover:text-lime-300">Re-resolve</a>
+</div>
+{{end}}
