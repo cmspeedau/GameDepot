@@ -4,7 +4,12 @@ How GameDepot is built: processes, modules, schema, formats and the rules that k
 them coherent. Everything here is defined by this project. There is no external
 contract to satisfy.
 
-Status: design target. No code exists yet.
+Status: implemented, and this document lags the code in places. Sections 3, 4, 6, 14 and
+19 describe an earlier design target: the package layout, the client API list, the
+dashboard route list, the configuration table and the known-limits notes are all behind
+what is merged now. Read `ROADMAP.md` for status and `docs/CLIENT-API.md` for the wire
+contract, and treat a disagreement here as a documentation bug to confirm against the
+tree rather than a constraint to obey.
 
 ## 1. Principles
 
@@ -397,8 +402,14 @@ integrity check, cleanup, store ingestion.
 - HTMX vendored under `backend/web/static/htmx.min.js`. No CDN at runtime.
 - Tailwind compiled ahead of time with the standalone CLI into
   `backend/web/static/app.css` and embedded with `go:embed`.
-- Design tokens follow shadcn's vocabulary (`background`, `foreground`, `card`,
-  `border`, `muted`, `primary`, `destructive`), matching the desktop client.
+- Design tokens are the web mock's palette, declared once per surface. The dashboard
+  redefines Tailwind's zinc and lime steps under `@theme` in
+  `backend/web/static/input.css`, and the desktop client declares the same values as
+  `--gd-*` custom properties in `desktop/src/App.vue`. shadcn's token vocabulary
+  (`background`, `foreground`, `card`, `border`, `muted`, `primary`, `destructive`) is
+  not used by either: that plan was dropped on 2026-12-07 when the mock became
+  canonical. `app.css` is a committed build artifact, so a new utility class does nothing
+  until `make tailwind` is re-run.
 - Forms use POST plus redirect. Inline actions return fragments.
 - Errors render a page with the request id. Logs carry the same id.
 
@@ -406,7 +417,11 @@ integrity check, cleanup, store ingestion.
 
 Tauri 2 with a Rust core, written for this project.
 
-- UI: Vue 3, Vite, TypeScript, vue-router, shadcn-vue on Reka UI, Tailwind v4.
+- UI: Vue 3, Vite 6 and TypeScript in a single `src/App.vue` with one scoped `<style>`
+  block. No router, no Tailwind and no component library: the earlier plan of
+  vue-router plus shadcn-vue on Reka UI is not what shipped, and the whole frontend is
+  two files. Global custom properties must be declared on `.app`, not `:root`, because
+  `scoped` rewrites every selector with a data attribute that `<html>` never carries.
 - Rust modules:
   - `api`: HTTP client, token injection, error mapping.
   - `auth`: pairing flow, keyring storage, sign-out.

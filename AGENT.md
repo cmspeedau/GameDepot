@@ -12,8 +12,10 @@ GameDepot is an independent self-hosted game distribution server and desktop cli
 It owns its database schema, depot format, client protocol and desktop core. There is no
 compatibility target with another project.
 
-Current state: documentation only. There is no Go module, no dashboard and no desktop
-project yet. Do not describe planned behaviour as implemented, and do not check a
+Current state: implemented. There is a Go module, a server-rendered dashboard, a Tauri
+desktop client, a Linux AppImage build and a Docker image. `ROADMAP.md` is the source of
+truth for what exists; `ARCHITECTURE.md` describes the design and lags the code in
+several sections. Do not describe planned behaviour as implemented, and do not check a
 roadmap item for code that is not merged.
 
 ## Independence
@@ -73,9 +75,16 @@ This project is independent by construction, and that has to stay true in the co
 Run what you touched before reporting done:
 
 - `go build ./...`, `go vet ./...`, `go test ./...` in `backend/`.
-- `pnpm typecheck` and `pnpm build` in `desktop/`.
+- `pnpm build` in `desktop/`. There is no `typecheck` script; `build` runs
+  `vue-tsc --noEmit` first, so type checking happens there.
 - `cargo check` and `cargo test` in `desktop/src-tauri` when Rust changes.
 - Depot fixtures when the manifest, chunking or encryption changes.
+
+Anything that depends on real Postgres or a real provider runs behind an env flag and is
+skipped by default: `GAMEDEPOT_LIVE_DB=1` with a `DATABASE_URL`,
+`GAMEDEPOT_LIVE_METADATA=1`, and the `#[ignore]`d Rust tests in
+`desktop/src-tauri/tests/`. A guard in those files is only trustworthy once it has been
+seen to fail against the unfixed code.
 
 Report what passed, what failed, and what you did not run. Distinguish failures you
 introduced from failures that were already there.
