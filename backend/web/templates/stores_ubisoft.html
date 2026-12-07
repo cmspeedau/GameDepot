@@ -1,0 +1,43 @@
+{{if .Error}}
+<p class="text-sm text-red-300">{{.Error}}</p>
+{{else if not .Games}}
+<p class="text-sm text-zinc-500">No owned games found for this account.</p>
+{{else}}
+<p class="text-sm text-zinc-400 mb-3">{{len .Games}} owned title(s). Registering one creates a
+  <span class="font-mono text-zinc-300">store_client</span> game: it appears in the catalog and in
+  your library, and it downloads no files — Ubisoft acquisition was descoped from v1 (ADR-0012).
+  Ubisoft Connect owns those installs, so starting a registered title from GameDepot is refused
+  today and lands in Version 2. There is nothing to force here, which is why this list has no
+  force checkbox.</p>
+<table class="w-full text-sm">
+  <thead><tr class="text-left text-zinc-400"><th class="py-2">Title</th><th>Platform</th><th>Product</th><th></th></tr></thead>
+  <tbody>
+  {{range $game := .Games}}
+    <tr class="border-t border-zinc-800 align-top">
+      <td class="py-2">{{$game.Title}}</td>
+      <td class="text-zinc-400 text-xs">
+        {{if $game.Platforms}}{{range $i, $p := $game.Platforms}}{{if $i}}, {{end}}{{$p}}{{end}}{{else}}windows{{end}}
+      </td>
+      <td class="font-mono text-zinc-500 text-xs">{{$game.ID}}</td>
+      <td class="text-right">
+        <form method="post" action="/dashboard/stores/ubisoft/ingest" class="inline-flex items-center gap-2">
+          <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="product_id" value="{{$game.ID}}">
+          <input type="hidden" name="title" value="{{$game.Title}}">
+          <select name="platform" class="rounded-lg border border-zinc-700 bg-zinc-900/60 px-2 py-1 text-xs transition focus:border-lime-500 focus:outline-none">
+            {{if $game.Platforms}}
+              {{range $game.Platforms}}
+                <option value="{{.}}">{{.}}</option>
+              {{end}}
+            {{else}}
+              <option value="windows">windows</option>
+            {{end}}
+          </select>
+          <button class="rounded-lg bg-lime-600 text-zinc-950 px-3 py-1 text-xs font-medium shadow-sm transition hover:bg-lime-500">Register</button>
+        </form>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}

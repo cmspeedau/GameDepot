@@ -27,8 +27,18 @@
             <span class="font-medium">{{.Name}}</span>
             <span class="ml-2 text-xs text-zinc-500 font-mono break-all">{{.Path}}</span>
           </div>
-          <a href="/dashboard/libraries/{{uuid .ID}}/scan"
-             class="shrink-0 rounded border border-zinc-700 px-3 py-1 text-xs transition-colors hover:border-lime-500 hover:text-lime-300">Scan now</a>
+          <div class="flex shrink-0 items-center gap-2">
+            <a href="/dashboard/libraries/{{uuid .ID}}/scan"
+               class="rounded border border-zinc-700 px-3 py-1 text-xs transition-colors hover:border-lime-500 hover:text-lime-300">Scan now</a>
+            <!-- Removing a library drops the detections its last scan recorded and nothing
+                 else: only library_detections references this row, so no game, release or
+                 byte on disk is touched. Re-adding the same path scans it again. -->
+            <form method="post" action="/dashboard/libraries/{{uuid .ID}}/delete" class="inline"
+                  onsubmit="return confirm('Remove library {{.Name}}? Its scan detections are deleted; files on disk are not.');">
+              <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+              <button class="rounded border border-zinc-700 px-3 py-1 text-xs text-zinc-400 transition-colors hover:border-red-500 hover:text-red-400">Remove</button>
+            </form>
+          </div>
         </div>
         {{$rows := index $.Detections (uuid .ID)}}
         {{if $rows}}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -291,4 +292,67 @@ func TestStoresReady(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestProviderFragmentsPostToTheirOwnIngest guards a wiring mistake the UI cannot show:
+// the three library fragments look near-identical, so a copy-paste leaves a Ubisoft row
+// posting to the GOG handler — and every click still answers 302 with a plausible flash.
+// Ubisoft did exactly this until the fragments were cross-checked against the routes.
+func TestProviderFragmentsPostToTheirOwnIngest(t *testing.T) {
+	s := New(testConfig(), nil)
+	games := []store.Game{{ID: "p1", Title: "Some Title", Platforms: []string{"windows"}}}
+	want := map[string]string{
+		"stores_library.html": "/dashboard/stores/gog/ingest",
+		"stores_epic.html":    "/dashboard/stores/epic/ingest",
+		"stores_ubisoft.html": "/dashboard/stores/ubisoft/ingest",
+	}
+	for tmpl, action := range want {
+		var buf bytes.Buffer
+		if err := s.templates.ExecuteTemplate(&buf, tmpl, gin.H{"Games": games, "CSRF": "t"}); err != nil {
+			t.Fatalf("%s: %v", tmpl, err)
+		}
+		out := buf.String()
+		if !strings.Contains(out, `action="`+action+`"`) {
+			t.Errorf("%s does not post to %s", tmpl, action)
+		}
+		for _, other := range want {
+			if other != action && strings.Contains(out, `action="`+other+`"`) {
+				t.Errorf("%s posts to another provider's ingest endpoint (%s)", tmpl, other)
+			}
+		}
+	}
+}
+
+// TestUbisoftLibraryRendersItsOwnFragment checks the other half of the same bug: the form
+// was right and the render call was wrong, so no fragment-content test would notice.
+// Reading the source is deliberate — the pairing of handler to template is the contract,
+// and reaching it live would need a real Ubisoft credential no CI job can be handed.
+func TestUbisoftLibraryRendersItsOwnFragment(t *testing.T) {
+	src, err := os.ReadFile("store.go")
+	if err != nil {
+		t.Fatalf("read store.go: %v", err)
+	}
+	body := functionBody(string(src), "func (s *Server) handleUbisoftLibrary")
+	if body == "" {
+		t.Fatal("handleUbisoftLibrary not found in store.go")
+	}
+	if got := strings.Count(body, "stores_ubisoft.html"); got != 3 {
+		t.Errorf("handleUbisoftLibrary renders stores_ubisoft.html %d times, want 3 (no connection, fetch failed, success)", got)
+	}
+	if strings.Contains(body, "stores_library.html") {
+		t.Error("handleUbisoftLibrary still renders the GOG fragment, whose form posts to gog/ingest")
+	}
+}
+
+// functionBody returns one function's text, from its signature to the next top-level func.
+func functionBody(src, signature string) string {
+	i := strings.Index(src, signature)
+	if i < 0 {
+		return ""
+	}
+	rest := src[i+len(signature):]
+	if j := strings.Index(rest, "\nfunc "); j >= 0 {
+		return rest[:j]
+	}
+	return rest
 }

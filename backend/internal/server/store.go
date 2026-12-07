@@ -195,7 +195,7 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 	}
 	client, _, ok := s.ubisoftClient(c.Request.Context())
 	if !ok {
-		s.render(c, "stores_library.html", gin.H{"Error": "No Ubisoft connection. Connect an account first."})
+		s.render(c, "stores_ubisoft.html", gin.H{"Error": "No Ubisoft connection. Connect an account first."})
 		return
 	}
 	games, err := client.Library(c.Request.Context())
@@ -205,7 +205,7 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 			msg = "Ubisoft rejected the stored credential; connect the account again."
 			s.markStoreConnectionError(c.Request.Context(), "ubisoft")
 		}
-		s.render(c, "stores_library.html", gin.H{"Error": msg + ": " + err.Error()})
+		s.render(c, "stores_ubisoft.html", gin.H{"Error": msg + ": " + err.Error()})
 		return
 	}
 	seen := map[string]bool{}
@@ -217,7 +217,7 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 		seen[g.ID] = true
 		items = append(items, g)
 	}
-	s.render(c, "stores_library.html", gin.H{"Games": items})
+	s.render(c, "stores_ubisoft.html", gin.H{"Games": items})
 }
 
 // handleUbisoftIngest registers an owned Ubisoft title as a store_client game.
