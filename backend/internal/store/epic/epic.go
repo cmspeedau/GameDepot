@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -522,13 +523,26 @@ func (c *Client) catalogNames(ctx context.Context, items []LibraryRecord) (map[s
 	}
 	out := map[string]catalogName{}
 	for namespace, ids := range byNamespace {
-		endpoint := fmt.Sprintf("%s/%s/bulk/items?count=%d&allow_unpublished=true&allow_free=true",
-			c.cfg.CatalogURL, url.PathEscape(namespace), len(ids)+10)
+		query := url.Values{}
 		for _, id := range ids {
-			endpoint += "&id=" + url.QueryEscape(id)
+			query.Add("id", id)
 		}
+		query.Set("count", strconv.Itoa(len(ids)+10))
+		query.Set("allow_unpublished", "true")
+		query.Set("allow_free", "true")
+		// Epic's catalog service is locale-gated: without country and locale the bulk
+		// answer does not come back with the titles it would otherwise give. That single
+		// omission showed up as two unrelated bugs at once — every title falling back to
+		// its sandbox name (so Satisfactory, whose install name is CrabEA, could not be
+		// found by searching for Satisfactory) and the ingest appName resolving to the
+		// catalog item id, which the assets endpoint answers 404 for.
+		query.Set("country", "US")
+		query.Set("locale", "en-US")
+		endpoint := c.cfg.CatalogURL + "/" + url.PathEscape(namespace) + "/bulk/items?" + query.Encode()
 		body, err := c.authorizedGet(ctx, endpoint, "Epic catalog request failed")
 		if err != nil {
+			slog.WarnContext(ctx, "epic: catalog names unavailable, titles and appNames will fall back",
+				"namespace", namespace, "items", len(ids), "err", err)
 			return out, err
 		}
 		var parsed struct {
@@ -539,7 +553,14 @@ func (c *Client) catalogNames(ctx context.Context, items []LibraryRecord) (map[s
 			} `json:"elements"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
+			slog.WarnContext(ctx, "epic: catalog answer did not decode for this namespace",
+				"namespace", namespace, "err", err, "bytes", len(body),
+				"shape", store.ResponseShape(body))
 			continue // a namespace we cannot read simply keeps its sandbox names
+		}
+		if len(parsed.Elements) == 0 {
+			slog.WarnContext(ctx, "epic: catalog answered with no items",
+				"namespace", namespace, "asked", len(ids))
 		}
 		for _, e := range parsed.Elements {
 			out[e.ID] = catalogName{Title: e.Title, AppName: e.AppName}

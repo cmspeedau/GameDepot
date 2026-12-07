@@ -211,7 +211,9 @@ func newLibraryStub(t *testing.T, s *libraryStub) {
 		writeJSON(w, s.pages[page])
 	})
 	mux.HandleFunc("/catalog/api/shared/namespace/", func(w http.ResponseWriter, r *http.Request) {
-		s.calls = append(s.calls, r.URL.Path)
+		// The query is recorded as well as the path: Epic's catalog service is
+		// locale-gated, so which parameters went out is the thing under test.
+		s.calls = append(s.calls, r.URL.Path+"?"+r.URL.RawQuery)
 		if !s.checkAuth(w, r) {
 			return
 		}
@@ -660,6 +662,53 @@ func TestBuildQueryFallsBackToTheItemID(t *testing.T) {
 	}
 	if !strings.Contains(query, "appName="+item) {
 		t.Errorf("fallback query %q should still send the item id", query)
+	}
+}
+
+// TestCatalogQuerySendsCountryAndLocale pins the parameter that made a game disappear.
+// Epic's catalog bulk answer is locale-gated; without country and locale it yields
+// nothing, so titles fall back to sandbox names and the ingest appName falls back to the
+// catalog item id that the assets endpoint answers 404 for. One missing pair of
+// parameters, two unrelated-looking symptoms.
+func TestCatalogQuerySendsCountryAndLocale(t *testing.T) {
+	s := &libraryStub{
+		auth: "Bearer test-token",
+		pages: []map[string]any{{"records": []any{
+			map[string]any{"namespace": "fern", "catalogItemId": "item-crab",
+				"sandboxName": "Crab", "appName": "CrabEA", "platform": []string{"Windows"}},
+		}}},
+		catalog: map[string]any{"fern": map[string]any{"elements": []any{
+			map[string]any{"id": "item-crab", "title": "Satisfactory", "appName": "CrabEA"},
+		}}},
+	}
+	newLibraryStub(t, s)
+
+	games, err := s.client().Library(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 {
+		t.Fatalf("games = %+v", games)
+	}
+	// The catalog title must win, or the library shows "Crab" where a player is looking
+	// for the game they own.
+	if games[0].Title != "Satisfactory" {
+		t.Errorf("title = %q, want the catalog title Satisfactory", games[0].Title)
+	}
+	var query string
+	for _, c := range s.calls {
+		if strings.Contains(c, "/bulk/items") {
+			query = c
+		}
+	}
+	if query == "" {
+		t.Fatal("no catalog call was recorded")
+	}
+	for _, want := range []string{"country=US", "locale=en-US", "allow_unpublished=true",
+		"allow_free=true", "id=item-crab"} {
+		if !strings.Contains(query, want) {
+			t.Errorf("catalog query %q missing %q", query, want)
+		}
 	}
 }
 
