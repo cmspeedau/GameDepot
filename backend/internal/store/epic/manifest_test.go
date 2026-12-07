@@ -15,9 +15,13 @@ type epicBuf struct {
 	b []byte
 }
 
-func (b *epicBuf) u8(v uint8)    { b.b = append(b.b, v) }
-func (b *epicBuf) u32(v uint32)  { b.b = append(b.b, byte(v), byte(v>>8), byte(v>>16), byte(v>>24)) }
-func (b *epicBuf) i32(v int32)   { b.u32(uint32(v)) }
+func (b *epicBuf) u8(v uint8)   { b.b = append(b.b, v) }
+func (b *epicBuf) u32(v uint32) { b.b = append(b.b, byte(v), byte(v>>8), byte(v>>16), byte(v>>24)) }
+func (b *epicBuf) i32(v int32)  { b.u32(uint32(v)) }
+func (b *epicBuf) i64(v int64) {
+	b.b = append(b.b, byte(v), byte(v>>8), byte(v>>16), byte(v>>24),
+		byte(v>>32), byte(v>>40), byte(v>>48), byte(v>>56))
+}
 func (b *epicBuf) raw(bs []byte) { b.b = append(b.b, bs...) }
 func (b *epicBuf) fstr(s string) {
 	if s == "" {
@@ -69,8 +73,8 @@ func epicManifest(m EpicManifestMeta, files []EpicManifestFile) []byte {
 	cdl.raw(make([]byte, 8))  // hash
 	cdl.raw(make([]byte, 20)) // sha1
 	cdl.u8(0)                 // group
-	cdl.u32(0)                // window
-	cdl.i32(0)                // file size
+	cdl.u32(0)                // window size, uncompressed
+	cdl.i64(0)                // file size, int64: the compressed bytes to download
 
 	fml := &epicBuf{}
 	fml.u8(0) // version
@@ -122,6 +126,70 @@ func epicManifest(m EpicManifestMeta, files []EpicManifestFile) []byte {
 	out.u32(17) // version
 	out.raw(compressed)
 	return out.b
+}
+
+// ---------- chunk data list widths ----------
+
+// TestSkipEpicChunksConsumesEpicOwnRecord pins the per-chunk width Epic actually writes:
+// guid 16, hash 8, sha1 20, group 1, window 4 and a **signed 64-bit** file size — 57 bytes.
+//
+// The project read that last field as 32 bits, so every chunk left four bytes unconsumed.
+// On the account that produced "chunk data list spans 114900 bytes, declared 1637334" the
+// count was 28725, and 28725 × 4 is exactly 114900. A fixture written with the same wrong
+// width agreed with the parser and could not see it, which is why this test drives the
+// skipper directly instead of going through the fixture.
+func TestSkipEpicChunksConsumesEpicOwnRecord(t *testing.T) {
+	const n = 1000
+	b := &epicBuf{}
+	for i := 0; i < n; i++ {
+		b.raw(make([]byte, 16)) // guid
+		b.raw(make([]byte, 8))  // hash
+		b.raw(make([]byte, 20)) // sha1
+		b.u8(0)                 // group
+		b.u32(0)                // window size
+		b.i64(int64(i))         // file size
+	}
+	c := newEpicCursor(b.b)
+	if err := skipEpicChunks(c, n, false); err != nil {
+		t.Fatal(err)
+	}
+	if c.pos != len(b.b) {
+		t.Errorf("cursor stopped at %d of %d: %d bytes per chunk, want %d",
+			c.pos, len(b.b), c.pos/n, len(b.b)/n)
+	}
+	if len(b.b)/n != 57 {
+		t.Errorf("record width = %d, want 57 as Epic writes it", len(b.b)/n)
+	}
+}
+
+// TestSkipEpicChunksReadsTheSerialisationVersionTail covers the other half of the same
+// reading: the secret GUID, compressed window and encryption tag are gated by the
+// manifest's serialisation version, not by the chunk list's own version byte — so the
+// caller must pass the header's value.
+func TestSkipEpicChunksReadsTheSerialisationVersionTail(t *testing.T) {
+	const n = 8
+	b := &epicBuf{}
+	for i := 0; i < n; i++ {
+		b.raw(make([]byte, 16))
+		b.raw(make([]byte, 8))
+		b.raw(make([]byte, 20))
+		b.u8(0)
+		b.u32(0)
+		b.i64(0)
+		b.raw(make([]byte, 16)) // secret guid
+		b.u32(0)                // compressed window size
+		b.raw(make([]byte, 16)) // encryption tag
+	}
+	c := newEpicCursor(b.b)
+	if err := skipEpicChunks(c, n, true); err != nil {
+		t.Fatal(err)
+	}
+	if c.pos != len(b.b) {
+		t.Errorf("cursor stopped at %d of %d, want the 93-byte record read whole", c.pos, len(b.b))
+	}
+	if len(b.b)/n != 93 {
+		t.Errorf("versioned record width = %d, want 93", len(b.b)/n)
+	}
 }
 
 // ---------- header ----------

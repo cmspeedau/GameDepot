@@ -285,15 +285,16 @@ func ParseEpicBinaryManifest(blob []byte) (*EpicBinaryManifest, error) {
 	}
 
 	m := &EpicBinaryManifest{}
-	if err := parseEpicBody(data, m); err != nil {
+	if err := parseEpicBody(data, m, version); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
 // parseEpicBody walks the metadata, chunk-data-list, file-manifest-list and custom-fields
-// sections of a decompressed manifest, filling m.
-func parseEpicBody(data []byte, m *EpicBinaryManifest) error {
+// sections of a decompressed manifest, filling m. The serialisation version decides which
+// per-chunk fields exist, so it comes from the header rather than from a section's own byte.
+func parseEpicBody(data []byte, m *EpicBinaryManifest, version uint32) error {
 	c := newEpicCursor(data)
 
 	metaSize, err := c.u32()
@@ -397,15 +398,17 @@ func parseEpicBody(data []byte, m *EpicBinaryManifest) error {
 	if err := cdl.seek(c.pos); err != nil { // cdl content starts after its size field
 		return fmt.Errorf("%w: chunk data list: %w", ErrManifestTruncated, err)
 	}
-	cdlVersion, err := cdl.u8()
-	if err != nil {
+	// The chunk list carries its own version byte. It is consumed but not trusted: the
+	// per-chunk fields Epic adds from 22 on are gated by the manifest's serialisation
+	// version, which is what legendary keys on, not by this byte.
+	if _, err := cdl.u8(); err != nil {
 		return fmt.Errorf("%w: chunk data list version: %w", ErrManifestTruncated, err)
 	}
 	chunkCount, err := cdl.u32()
 	if err != nil {
 		return fmt.Errorf("%w: chunk data list count: %w", ErrManifestTruncated, err)
 	}
-	if err := skipEpicChunks(cdl, chunkCount, int64(cdlVersion) >= 22); err != nil {
+	if err := skipEpicChunks(cdl, chunkCount, version >= 22); err != nil {
 		return fmt.Errorf("%w: chunk data list: %w", ErrManifestTruncated, err)
 	}
 	if cdl.pos != cdlEnd {
@@ -444,7 +447,16 @@ func parseEpicBody(data []byte, m *EpicBinaryManifest) error {
 }
 
 // skipEpicChunks consumes one chunk-data-list body: version, count and the per-chunk
-// fields. The version-gated tail only exists from serialisation version 22 on.
+// fields.
+//
+// The fields are written in six separate passes over the whole list, not as one record per
+// chunk, so the widths are what matter: guid 16, hash 8, sha1 20, group 1, window 4 and
+// **file size 8** — a signed 64-bit value. Reading it as 32 bits leaves four bytes per
+// chunk unconsumed, which is how a real Satisfactory manifest failed with "chunk data list
+// spans 114900 bytes, declared 1637334" for 28725 chunks: 28725 × 4, exactly.
+//
+// versioned is the manifest's serialisation version, not the chunk list's own version byte;
+// Epic adds the secret GUID, compressed window and encryption tag per chunk from 22 on.
 func skipEpicChunks(c *epicCursor, count uint32, versioned bool) error {
 	for i := uint32(0); i < count; i++ {
 		if _, err := c.read(16); err != nil { // GUID
@@ -459,10 +471,10 @@ func skipEpicChunks(c *epicCursor, count uint32, versioned bool) error {
 		if _, err := c.read(1); err != nil { // group number
 			return err
 		}
-		if _, err := c.read(4); err != nil { // window size
+		if _, err := c.read(4); err != nil { // window size, uncompressed
 			return err
 		}
-		if _, err := c.read(4); err != nil { // file size
+		if _, err := c.read(8); err != nil { // file size, int64: the bytes to download
 			return err
 		}
 		if versioned {
