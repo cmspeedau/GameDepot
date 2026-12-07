@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cmspeedau/gamedepot/internal/store"
@@ -651,66 +652,103 @@ type catalogName struct {
 	ItemType string
 }
 
-// catalogNames resolves titles in one bulk call per namespace. The ids are Epic's
-// machine hashes for base games, so this lookup is the difference between a readable
-// library and a wall of hex.
+// catalogWorkers bounds how many namespaces are looked up at once. An account with 96
+// namespaces was fetched one after another, which put the library page past 40 seconds
+// and had requests cancelled mid-flight, so the operator saw a half-resolved list. This
+// is a ceiling, not a flood: the predecessor staggers the same calls for the same reason.
+const catalogWorkers = 8
+
+// catalogNames resolves titles and install names with one bulk call per namespace, run
+// concurrently. A namespace that fails does not cancel the others: the result is a
+// partial map plus the first error, and callers use the map either way.
 func (c *Client) catalogNames(ctx context.Context, items []LibraryRecord) (map[string]catalogName, error) {
 	byNamespace := map[string][]string{}
 	for _, item := range items {
 		byNamespace[item.Namespace] = append(byNamespace[item.Namespace], item.CatalogItemID)
 	}
-	out := map[string]catalogName{}
+	var (
+		mu       sync.Mutex
+		out      = map[string]catalogName{}
+		firstErr error
+		wg       sync.WaitGroup
+		sem      = make(chan struct{}, catalogWorkers)
+	)
 	for namespace, ids := range byNamespace {
-		query := url.Values{}
-		for _, id := range ids {
-			query.Add("id", id)
-		}
-		query.Set("count", strconv.Itoa(len(ids)+10))
-		query.Set("allow_unpublished", "true")
-		query.Set("allow_free", "true")
-		// country and locale are what the live-verified implementation sends. They were
-		// added here under a wrong theory: the reason the catalog appeared to answer
-		// nothing was the response shape parsed below, not these parameters. They stay
-		// because the working client sends them and a locale-gated service is a real
-		// thing, but they are not what fixed anything.
-		query.Set("country", "US")
-		query.Set("locale", "en-US")
-		endpoint := c.cfg.CatalogURL + "/" + url.PathEscape(namespace) + "/bulk/items?" + query.Encode()
-		body, err := c.authorizedGet(ctx, endpoint, "Epic catalog request failed")
-		if err != nil {
-			slog.WarnContext(ctx, "epic: catalog names unavailable, titles and appNames will fall back",
-				"namespace", namespace, "items", len(ids), "err", err)
-			return out, err
-		}
-		// The bulk endpoint answers with an object keyed by item id, not an elements
-		// array. Reading it as {elements: [...]} decoded cleanly, produced zero rows every
-		// time, and made every namespace look like a catalog miss: no title ever came from
-		// here, so every product fell back to its sandbox name, and no appName ever came
-		// from here, so ingests queried the assets endpoint with an item id it 404s on.
-		var parsed map[string]struct {
-			Title       string `json:"title"`
-			ProductName string `json:"productName"`
-			AppName     string `json:"appName"`
-			ItemType    string `json:"itemType"`
-		}
-		if err := json.Unmarshal(body, &parsed); err != nil {
-			slog.WarnContext(ctx, "epic: catalog answer did not decode for this namespace",
-				"namespace", namespace, "err", err, "bytes", len(body),
-				"shape", store.ResponseShape(body))
-			continue // a namespace we cannot read simply keeps its sandbox names
-		}
-		for id, item := range parsed {
-			// productName is the storefront name and wins; title is the older field.
-			out[id] = catalogName{
-				Title:    firstNonEmpty(strings.TrimSpace(item.ProductName), strings.TrimSpace(item.Title)),
-				AppName:  strings.TrimSpace(item.AppName),
-				ItemType: strings.TrimSpace(item.ItemType),
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(namespace string, ids []string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			names, err := c.catalogNamespace(ctx, namespace, ids)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return
 			}
+			for id, n := range names {
+				out[id] = n
+			}
+		}(namespace, ids)
+	}
+	wg.Wait()
+	return out, firstErr
+}
+
+// catalogNamespace resolves one namespace's ids.
+func (c *Client) catalogNamespace(ctx context.Context, namespace string, ids []string) (map[string]catalogName, error) {
+	query := url.Values{}
+	for _, id := range ids {
+		query.Add("id", id)
+	}
+	query.Set("count", strconv.Itoa(len(ids)+10))
+	query.Set("allow_unpublished", "true")
+	query.Set("allow_free", "true")
+	// country and locale are what the live-verified implementation sends. They were
+	// added here under a wrong theory: the reason the catalog appeared to answer
+	// nothing was the response shape parsed below, not these parameters. They stay
+	// because the working client sends them and a locale-gated service is a real
+	// thing, but they are not what fixed anything.
+	query.Set("country", "US")
+	query.Set("locale", "en-US")
+	endpoint := c.cfg.CatalogURL + "/" + url.PathEscape(namespace) + "/bulk/items?" + query.Encode()
+	body, err := c.authorizedGet(ctx, endpoint, "Epic catalog request failed")
+	if err != nil {
+		slog.WarnContext(ctx, "epic: catalog names unavailable, titles and appNames will fall back",
+			"namespace", namespace, "items", len(ids), "err", err)
+		return nil, err
+	}
+	// The bulk endpoint answers with an object keyed by item id, not an elements
+	// array. Reading it as {elements: [...]} decoded cleanly, produced zero rows every
+	// time, and made every namespace look like a catalog miss: no title ever came from
+	// here, so every product fell back to its sandbox name, and no appName ever came
+	// from here, so ingests queried the assets endpoint with an item id it 404s on.
+	var parsed map[string]struct {
+		Title       string `json:"title"`
+		ProductName string `json:"productName"`
+		AppName     string `json:"appName"`
+		ItemType    string `json:"itemType"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		slog.WarnContext(ctx, "epic: catalog answer did not decode for this namespace",
+			"namespace", namespace, "err", err, "bytes", len(body),
+			"shape", store.ResponseShape(body))
+		return nil, err
+	}
+	out := make(map[string]catalogName, len(parsed))
+	for id, item := range parsed {
+		// productName is the storefront name and wins; title is the older field.
+		out[id] = catalogName{
+			Title:    firstNonEmpty(strings.TrimSpace(item.ProductName), strings.TrimSpace(item.Title)),
+			AppName:  strings.TrimSpace(item.AppName),
+			ItemType: strings.TrimSpace(item.ItemType),
 		}
-		if len(parsed) == 0 {
-			slog.WarnContext(ctx, "epic: catalog answered with no items",
-				"namespace", namespace, "asked", len(ids))
-		}
+	}
+	if len(parsed) == 0 {
+		slog.WarnContext(ctx, "epic: catalog answered with no items",
+			"namespace", namespace, "asked", len(ids))
 	}
 	return out, nil
 }
