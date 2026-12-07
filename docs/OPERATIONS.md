@@ -171,6 +171,38 @@ manifest, so an undecodable build never reaches the depot. The credential store,
 path and the library listing are exercised; live end-to-end acquisition still wants a real
 ingest from the operator's own Epic account.
 
+## Cloud saves
+
+Nothing is collected for a title until you record where its saves live. That is per
+game on the game page under **Cloud save locations** — platform, kind, template and
+recursive — and it used to require writing rows into `save_paths` by hand.
+
+The template is expanded on the device that runs the game, not on the server, using:
+
+| placeholder | expands to |
+| --- | --- |
+| `{user}` or `{home}` | that machine's home directory |
+| `{appdata}` | its config directory |
+| `{p}` or `{name}` | the game's title, as GameDepot knows it |
+
+`{appdata}` is `~/.config` on Linux, `%APPDATA%` on Windows and
+`~/Library/Application Support` on macOS. End a directory pattern with `/**` to
+include subfolders; a path with no suffix is treated as the directory itself.
+
+Two things the form refuses, because both would fail later and elsewhere: an unknown
+placeholder (the server knows only the five above, and a `{savedata}` typo would
+otherwise surface as a sync error on another machine), and a platform outside
+`windows`, `linux`, `macos` or `*`.
+
+**Registry paths are stored but not collected.** `kind=registry` is accepted so a
+Windows layout can be recorded, and the page marks it "not collected yet": the
+client's `resolve_roots` skips every kind that is not `file`. Until registry support
+lands, a title whose saves live only in the registry is not covered by cloud saves.
+
+A game with no rows here syncs nothing, and the desktop says so plainly rather than
+collecting an empty set. `GET /api/v1/saves/manifests/{gameId}` is what the client
+reads, so it is the fastest way to check what a game is configured to collect.
+
 ## Health and monitoring
 
 - `GET /api/v1/health` is the liveness probe and returns `204 No Content` without

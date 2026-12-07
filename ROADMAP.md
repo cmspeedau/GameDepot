@@ -250,14 +250,21 @@ backup.
       Desktop is wired end to end and verified live against the Go server: save-root
       template resolution, per-slot sync cursor, and the four-way sync (push, pull,
       noop, conflict with take-server and keep-mine resolutions), plus the Vue saves UI.
-      The two-device save round-trip passed. A gap the full test run exposed, and the
-      bigger one now: **nothing in the product can create a save path.** The `save_paths`
-      table, its queries (`CreateSavePath`, `ListSavePaths`, `DeleteSavePath`) and the
-      whole client-side resolution chain exist and work — but no route or template ever
-      calls the insert, so an operator must write SQL to make a game's saves collectable,
-      and `save_sync::resolve_roots` reports "no file save paths configured" for every
-      title otherwise. That is the next codeable piece of this item, ahead of the
-      hardware work. Then: a Windows/macOS path-template run and the store side below.
+      The two-device save round-trip passed. A gap the full test run exposed is now
+      closed: **nothing in the product could create a save path.** The `save_paths`
+      table, its queries (`AddSavePath`, `ListSavePaths`, `DeleteSavePath`) and the whole
+      client-side resolution chain existed and worked, but no route or template called
+      the insert, so an operator had to write SQL before any title's saves were
+      collectable.
+      The game page now carries a Cloud save locations section — list, add, remove — with
+      the five placeholders the desktop expands documented in the form, and unknown
+      placeholders or platforms refused at write time rather than failing a sync on
+      another machine. `registry` kind is accepted and labelled "not collected yet",
+      because `resolve_roots` skips every kind that is not `file`.
+      `TestLiveSavePathSurfaceReachesTheClient` walks the loop over HTTP: create through
+      the route, then read `GET /api/v1/saves/manifests/:gameId` with a paired client
+      token and confirm the template arrives verbatim. Remaining for this item: a
+      Windows/macOS path-template run, registry collection, and the store side below.
       Out of scope by decision (ADR-0011): any integration with a provider's own save
       cloud. GameDepot neither reads nor writes Ubisoft Connect saves, and a title with
       both writers active can lose progress that neither side can explain, so the two

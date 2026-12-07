@@ -5,14 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/cmspeedau/gamedepot/internal/auth"
 	db "github.com/cmspeedau/gamedepot/internal/database/db"
 	"github.com/cmspeedau/gamedepot/internal/saves"
 )
@@ -547,4 +550,117 @@ func toVersionDTO(v db.SaveVersion) versionDTO {
 		Size: v.Size, FileCount: v.FileCount, Pinned: v.Pinned,
 		CreatedAt: timeOf(v.CreatedAt),
 	}
+}
+
+// ---------- save paths (dashboard) ----------
+
+// savePathPlaceholders are the tokens the desktop actually expands, mirroring
+// saves::default_vars in the client. Rejecting anything else at write time is the whole
+// point: a template with a typo in a placeholder is stored happily and then fails during a
+// sync, on someone else's machine, far from the form that created it.
+//
+// The save_paths migration comment also lists {save} and {steamid}. Neither is implemented
+// in the client, so they are refused here rather than accepted and ignored.
+var savePathPlaceholders = map[string]bool{
+	"user": true, "home": true, "p": true, "name": true, "appdata": true,
+}
+
+var savePathPlatforms = map[string]bool{"windows": true, "linux": true, "macos": true, "*": true}
+
+// savePathKinds includes registry because the column allows it and Ubisoft-style layouts
+// need it recorded, but resolve_roots in the client skips every kind that is not "file", so
+// a registry path is stored and not collected. The flash says so rather than implying it
+// works.
+var savePathKinds = map[string]bool{"file": true, "registry": true}
+
+// unknownPlaceholders returns the {tokens} in a template the client cannot expand.
+func unknownPlaceholders(tmpl string) []string {
+	var out []string
+	rest := tmpl
+	for {
+		start := strings.Index(rest, "{")
+		if start < 0 {
+			return out
+		}
+		body := rest[start+1:]
+		end := strings.Index(body, "}")
+		if end < 0 {
+			return out
+		}
+		if name := body[:end]; !savePathPlaceholders[name] {
+			out = append(out, name)
+		}
+		rest = body[end+1:]
+	}
+}
+
+func (s *Server) handleCreateSavePath(c *gin.Context) {
+	gameID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.String(http.StatusBadRequest, "bad id")
+		return
+	}
+	sess := c.MustGet("session").(*auth.Session)
+	back := "/dashboard/games/" + gameID.String()
+
+	platform := strings.TrimSpace(c.PostForm("platform"))
+	kind := strings.TrimSpace(c.PostForm("kind"))
+	tmpl := strings.TrimSpace(c.PostForm("template"))
+
+	switch {
+	case tmpl == "":
+		c.Redirect(http.StatusFound, back+"?flash="+urlEscape("save path template required"))
+		return
+	case !savePathPlatforms[platform]:
+		c.Redirect(http.StatusFound, back+"?flash="+urlEscape("platform must be windows, linux, macos or *"))
+		return
+	case !savePathKinds[kind]:
+		c.Redirect(http.StatusFound, back+"?flash="+urlEscape("kind must be file or registry"))
+		return
+	}
+	if bad := unknownPlaceholders(tmpl); len(bad) > 0 {
+		c.Redirect(http.StatusFound, back+"?flash="+urlEscape(
+			"unknown placeholder {"+strings.Join(bad, "} {")+"}, the desktop expands only {user} {home} {p} {name} {appdata}"))
+		return
+	}
+
+	if _, err := s.db.AddSavePath(c.Request.Context(), db.AddSavePathParams{
+		ID:        pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		GameID:    pgtype.UUID{Bytes: gameID, Valid: true},
+		Platform:  platform,
+		Kind:      kind,
+		Template:  tmpl,
+		Recursive: c.PostForm("recursive") == "1",
+		CreatedBy: pgtype.UUID{Bytes: sess.UserID, Valid: true},
+	}); err != nil {
+		slog.ErrorContext(c.Request.Context(), "add save path", "game", gameID.String(), "err", err)
+		c.Redirect(http.StatusFound, back+"?flash="+urlEscape("save path not stored"))
+		return
+	}
+
+	msg := "save path added"
+	if kind == "registry" {
+		msg = "registry path stored; the desktop collects file paths only today"
+	}
+	c.Redirect(http.StatusFound, back+"?flash="+urlEscape(msg))
+}
+
+func (s *Server) handleDeleteSavePath(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		c.String(http.StatusBadRequest, "bad id")
+		return
+	}
+	// The game id comes from the form rather than a lookup: save_paths has no GetByID
+	// query, and this value only chooses where the redirect goes.
+	gameID, _ := uuid.Parse(c.PostForm("game_id"))
+
+	if err := s.db.DeleteSavePath(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true}); err != nil {
+		slog.ErrorContext(c.Request.Context(), "delete save path", "id", id.String(), "err", err)
+	}
+	back := "/dashboard/games"
+	if gameID != (uuid.Nil) {
+		back = "/dashboard/games/" + gameID.String()
+	}
+	c.Redirect(http.StatusFound, back+"?flash="+urlEscape("save path removed"))
 }

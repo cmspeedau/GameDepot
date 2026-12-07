@@ -176,6 +176,65 @@
         {{end}}
       </div>
     </form>
+    <h2 class="text-lg mt-8 mb-2">Cloud save locations</h2>
+    <p class="text-sm text-zinc-400 mb-3">Where this game keeps its saves, per platform. A title with no path here is <span class="text-zinc-200">not collected at all</span> — the desktop asks for this list before it syncs anything. Placeholders expand on the device that runs the game: <span class="font-mono text-xs">{user}</span> or <span class="font-mono text-xs">{home}</span> for the home directory, <span class="font-mono text-xs">{appdata}</span> for its config directory, and <span class="font-mono text-xs">{p}</span> or <span class="font-mono text-xs">{name}</span> for the game title. End with <span class="font-mono text-xs">/**</span> to include subfolders.</p>
+    {{if .SavePaths}}
+    <div class="mb-3 overflow-x-auto rounded-lg border border-zinc-800">
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-zinc-400"><th class="py-2 px-3">Platform</th><th class="px-3">Kind</th><th class="px-3">Template</th><th class="px-3">Recursive</th><th class="px-3"></th></tr></thead>
+        <tbody>
+        {{range .SavePaths}}
+          <tr class="border-t border-zinc-800">
+            <td class="py-2 px-3 whitespace-nowrap">{{.Platform}}</td>
+            <td class="px-3">
+              {{.Kind}}
+              {{if eq .Kind "registry"}}<span class="text-xs text-amber-400" title="resolve_roots in the desktop skips any kind that is not file">not collected yet</span>{{end}}
+            </td>
+            <td class="px-3 font-mono text-xs break-all">{{.Template}}</td>
+            <td class="px-3">{{if .Recursive}}yes{{else}}no{{end}}</td>
+            <td class="px-3 text-right">
+              <form method="post" action="/dashboard/save-paths/{{uuid .ID}}/delete" class="inline">
+                <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="game_id" value="{{uuid $.Game.ID}}">
+                <button class="text-red-400 hover:underline text-xs">remove</button>
+              </form>
+            </td>
+          </tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <p class="text-sm text-zinc-500 mb-3">No save locations recorded &mdash; cloud saves are off for this title.</p>
+    {{end}}
+    <form method="post" action="/dashboard/games/{{uuid .Game.ID}}/save-paths" class="flex flex-wrap items-end gap-3">
+      <input type="hidden" name="_csrf" value="{{.CSRF}}">
+      <label class="block">
+        <span class="text-xs text-zinc-400">Platform</span>
+        <select name="platform" class="mt-1 block rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm">
+          <option value="windows">windows</option>
+          <option value="linux">linux</option>
+          <option value="macos">macos</option>
+          <option value="*">* (any)</option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="text-xs text-zinc-400">Kind</span>
+        <select name="kind" class="mt-1 block rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm">
+          <option value="file">file</option>
+          <option value="registry">registry</option>
+        </select>
+      </label>
+      <label class="block min-w-[16rem] grow">
+        <span class="text-xs text-zinc-400">Template</span>
+        <input name="template" placeholder="{appdata}/{p}/saves/**"
+               class="mt-1 block w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm font-mono">
+      </label>
+      <label class="flex items-center gap-2 pb-2 text-sm">
+        <input type="checkbox" name="recursive" value="1" checked> recursive
+      </label>
+      <button class="rounded bg-lime-600 px-4 py-2 text-sm font-medium">Add path</button>
+    </form>
     <form method="post" action="/dashboard/games/{{uuid .Game.ID}}/delete" class="mt-8">
       <input type="hidden" name="_csrf" value="{{.CSRF}}">
       <button class="text-red-400 hover:underline text-sm">Delete game</button>

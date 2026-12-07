@@ -181,6 +181,8 @@ func (s *Server) Handler() http.Handler {
 	admin.POST("/games/from-metadata", s.handleGameCreateFromMetadata)
 	admin.POST("/games/:id/recipe", s.handleSaveRunnerRecipe)
 	admin.POST("/games/:id/recipe/delete", s.handleDeleteRunnerRecipe)
+	admin.POST("/games/:id/save-paths", s.handleCreateSavePath)
+	admin.POST("/save-paths/:id/delete", s.handleDeleteSavePath)
 	admin.POST("/versions/:id/launches", s.handleCreateLaunch)
 	admin.POST("/launches/:id/delete", s.handleDeleteLaunch)
 	admin.GET("/companies", s.handleCompaniesPage)

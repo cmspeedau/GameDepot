@@ -471,3 +471,150 @@ func TestLiveDashboardAuthorization(t *testing.T) {
 		t.Errorf("after revoking, %d of the player's sessions remain, want 0", playerSessions)
 	}
 }
+
+// TestLiveSavePathSurfaceReachesTheClient closes the loop that used to need SQL: a save
+// location created through the dashboard must arrive at the endpoint the desktop reads
+// before it syncs anything. Gated with GAMEDEPOT_LIVE_DB=1.
+//
+// It walks the whole chain over HTTP — admin session, CSRF, the create route, a paired
+// client token, and GET /api/v1/saves/manifests/:gameId — because the gap was precisely
+// that the read side worked and nothing could write.
+func TestLiveSavePathSurfaceReachesTheClient(t *testing.T) {
+	if os.Getenv("GAMEDEPOT_LIVE_DB") != "1" {
+		t.Skip("set GAMEDEPOT_LIVE_DB=1 and DATABASE_URL to check against a real database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	gin.SetMode(gin.TestMode)
+	s := New(testConfig(), pool)
+
+	hash, err := auth.HashPassword("correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := uuid.NewString()[:8]
+	userID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	if _, err := s.db.CreateUser(ctx, db.CreateUserParams{
+		ID: userID, Username: "paths-admin-" + suffix, DisplayName: "paths",
+		PasswordHash: hash, Admin: true,
+	}); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	gameID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	if _, err := s.db.CreateGame(ctx, db.CreateGameParams{
+		ID: gameID, Slug: "paths-" + suffix, Name: "Paths Game " + suffix,
+	}); err != nil {
+		t.Fatalf("create game: %v", err)
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM games WHERE id = $1", gameID)
+		_, _ = pool.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", userID)
+		_, _ = pool.Exec(ctx, "DELETE FROM users WHERE id = $1", userID)
+	}()
+
+	tok, err := s.sessions.Create(ctx, uuid.UUID(userID.Bytes), false, "save path probe")
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	sess, err := s.sessions.Get(ctx, tok)
+	if err != nil {
+		t.Fatalf("session read: %v", err)
+	}
+	csrf := base64.RawURLEncoding.EncodeToString(sess.CSRF)
+
+	router := s.Handler()
+	post := func(path, form string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: tok})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	gamesURL := "/dashboard/games/" + uuid.UUID(gameID.Bytes).String()
+	count := func() int {
+		var n int
+		if err := pool.QueryRow(ctx, "select count(*) from save_paths where game_id = $1", gameID).Scan(&n); err != nil {
+			t.Fatalf("count save paths: %v", err)
+		}
+		return n
+	}
+
+	// 1. a placeholder the desktop cannot expand is refused and nothing is written.
+	// urlEscape leaves spaces alone (it guards only % & #), so the flashes are matched
+	// with their literal wording.
+	w := post(gamesURL+"/save-paths", "_csrf="+csrf+"&platform=windows&kind=file"+
+		"&template="+url.QueryEscape("{savedata}/x")+"&recursive=1")
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "unknown placeholder") {
+		t.Errorf("bad placeholder -> Location %q, want the unknown-placeholder flash", loc)
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("the rejected template was stored anyway: %d rows", n)
+	}
+
+	// 2. a valid template is stored through the route.
+	const tmpl = "{appdata}/{p}/saves/**"
+	w = post(gamesURL+"/save-paths", "_csrf="+csrf+"&platform=windows&kind=file"+
+		"&template="+url.QueryEscape(tmpl)+"&recursive=1")
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "save path added") {
+		t.Errorf("valid template -> Location %q, want save path added", loc)
+	}
+	var pathID string
+	if err := pool.QueryRow(ctx,
+		"select id from save_paths where game_id = $1 and kind = 'file'", gameID).Scan(&pathID); err != nil {
+		t.Fatalf("read back the stored path: %v", err)
+	}
+
+	// 3. the desktop's own endpoint serves it verbatim, through a real client token.
+	clientToken, th, err := auth.NewToken()
+	if err != nil {
+		t.Fatalf("token: %v", err)
+	}
+	if _, err := s.db.CreateClient(ctx, db.CreateClientParams{
+		ID: pgtype.UUID{Bytes: uuid.New(), Valid: true}, UserID: userID,
+		Name: "paths probe", Platform: "linux", TokenHash: th, Scopes: []string{"saves:read"},
+	}); err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM clients WHERE token_hash = $1", th)
+	}()
+
+	req := httptest.NewRequest(http.MethodGet,
+		"/api/v1/saves/manifests/"+uuid.UUID(gameID.Bytes).String(), nil)
+	req.Header.Set("Authorization", "Bearer "+clientToken)
+	wm := httptest.NewRecorder()
+	router.ServeHTTP(wm, req)
+	if wm.Code != http.StatusOK {
+		t.Fatalf("manifest -> %d, body %q", wm.Code, wm.Body.String())
+	}
+	if !strings.Contains(wm.Body.String(), tmpl) {
+		t.Errorf("manifest does not carry the stored template: %s", wm.Body.String())
+	}
+	t.Logf("manifest as the client sees it: %s", wm.Body.String())
+
+	// 4. registry kind is stored but labelled, because resolve_roots skips it.
+	w = post(gamesURL+"/save-paths", "_csrf="+csrf+"&platform=windows&kind=registry"+
+		"&template="+url.QueryEscape(`HKCU\Software\Paths\saves`))
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "file paths only") {
+		t.Errorf("registry path -> Location %q, want the not-collected-yet note", loc)
+	}
+
+	// 5. removal goes through the route too.
+	w = post("/dashboard/save-paths/"+pathID+"/delete", "_csrf="+csrf+"&game_id="+uuid.UUID(gameID.Bytes).String())
+	if loc := w.Header().Get("Location"); !strings.Contains(loc, "save path removed") {
+		t.Errorf("delete -> Location %q", loc)
+	}
+	if n := count(); n != 1 {
+		t.Errorf("after deleting the file path, %d rows remain, want 1 (the registry one)", n)
+	}
+}

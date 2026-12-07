@@ -338,6 +338,9 @@ func (s *Server) handleGamePage(c *gin.Context) {
 		tagIDs[uuid.UUID(tag.ID.Bytes).String()] = true
 	}
 	recipe, _ := s.db.GetRunnerRecipeForGame(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
+	// Save locations are per game and per platform; the desktop reads them through
+	// GET /api/v1/saves/manifests/:gameId and collects nothing without them.
+	savePaths, _ := s.db.ListSavePaths(c.Request.Context(), pgtype.UUID{Bytes: id, Valid: true})
 	var recipeProfile RunnerProfile
 	if len(recipe.Profile) > 0 {
 		_ = json.Unmarshal(recipe.Profile, &recipeProfile)
@@ -363,6 +366,7 @@ func (s *Server) handleGamePage(c *gin.Context) {
 		"MetadataChoices":  len(s.providers) > 1,
 		"Recipe":           recipe,
 		"RecipeProfile":    recipeProfile,
+		"SavePaths":        savePaths,
 	})
 }
 
