@@ -716,6 +716,67 @@ func TestChunksComeFromTheManifestTree(t *testing.T) {
 	}
 }
 
+// TestWriteEpicFileTakesTheChunkExtentNotTheChunk is the failure a real Satisfactory file
+// produced once the URL was right: "chunk C9AEAD… is 1048576 bytes, manifest declared 20370".
+// Epic pads every chunk to 1 MiB and shares it between files, so a part names an extent
+// inside the chunk — an offset and a length — and the assembled file is that slice. The
+// project copied from the chunk's start and rejected any chunk larger than the part, which
+// is both the wrong bytes and a false error on every padded chunk.
+func TestWriteEpicFileTakesTheChunkExtentNotTheChunk(t *testing.T) {
+	guid := [4]uint32{0x0C0ADEAD, 0x144D2B19, 0x93C84938, 0x0B7CE91B}
+	const offset, length = 100, 50
+	// A padded chunk: 1 MiB of filler with the file's bytes at the part's own offset.
+	body := make([]byte, 1024*1024)
+	for i := range body {
+		body[i] = 'x'
+	}
+	copy(body[offset:offset+length], []byte("CommunityResources/CustomVersions.json-contents!"))
+
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+	}
+	newLibraryStub(t, s)
+	s.asset = map[string]any{"elements": []any{map[string]any{
+		"buildVersion": "523335.628", "label": "Live-Windows",
+		"manifests": []any{map[string]any{
+			"uri": s.server.URL + "/Builds/Org/o-TEST/Crab/default/build.manifest",
+		}},
+	}}}
+	s.chunk = epicChunkContainer(guid, body)
+	s.manifest = epicManifest(
+		EpicManifestMeta{AppName: "AppOne", BuildVersion: "523335.628", LaunchExe: "Game/App.exe"},
+		[]EpicManifestFile{{
+			Path: "Game/Content/CommunityResources/CustomVersions.json",
+			Sha1: hexSHA1(make([]byte, 20)),
+			ChunkParts: []EpicManifestChunkPart{{
+				Guid: guid, Offset: offset, Size: length, FileOffset: 0}},
+			FileSize: length,
+		}})
+
+	dir := t.TempDir()
+	result, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: dir, Platform: "windows",
+	})
+	if err != nil {
+		t.Fatalf("a padded chunk must not fail the ingest: %v", err)
+	}
+	if result.Files != 1 || result.TotalSize != length {
+		t.Fatalf("result = %+v, want one file of %d bytes", result, length)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "523335.628",
+		"Game/Content/CommunityResources/CustomVersions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(body[offset:offset+length]) {
+		t.Errorf("file = %q, want the chunk's extent at offset %d, not its first bytes", got, offset)
+	}
+}
+
 // TestAcquireReportsNoManifestWithTheFieldsEpicSent keeps the failure informative now that
 // the triple itself is accepted: the answer must say what the build element did carry, not
 // just that something was missing.

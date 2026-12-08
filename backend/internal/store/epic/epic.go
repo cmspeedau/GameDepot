@@ -2224,14 +2224,22 @@ func (c *Client) writeEpicFile(ctx context.Context, root string, file EpicManife
 		if err != nil {
 			return 0, fmt.Errorf("epic: %s: %w", file.Path, err)
 		}
-		if int64(len(chunk)) > int64(part.Size) {
-			return 0, fmt.Errorf("epic: %s: chunk %s is %d bytes, manifest declared %d",
-				file.Path, guidHexUpper(part.Guid), len(chunk), part.Size)
+		// Epic pads every chunk to 1 MiB, and a file's chunk part names only the extent
+		// inside that chunk which belongs to the file. So the inflated chunk is larger
+		// than part.Size by design, and the part's offset into the chunk must be
+		// honoured — legendary seeks to chunk_offset and reads chunk_size bytes. Taking
+		// the chunk from its start, and rejecting it for being padded, is what failed a
+		// real Satisfactory file with "chunk … is 1048576 bytes, manifest declared 20370".
+		start := int64(part.Offset)
+		end := start + int64(part.Size)
+		if end > int64(len(chunk)) {
+			return 0, fmt.Errorf("epic: %s: chunk %s holds %d bytes, the part needs %d at offset %d",
+				file.Path, guidHexUpper(part.Guid), len(chunk), part.Size, part.Offset)
 		}
 		if int64(part.FileOffset)+int64(part.Size) > int64(file.FileSize) {
 			return 0, fmt.Errorf("epic: %s: chunk at offset %d exceeds file size %d", file.Path, part.FileOffset, file.FileSize)
 		}
-		copy(data[part.FileOffset:], chunk)
+		copy(data[part.FileOffset:], chunk[start:end])
 	}
 
 	target := filepath.Join(root, filepath.FromSlash(file.Path))
