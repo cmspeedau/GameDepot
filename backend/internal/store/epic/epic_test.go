@@ -716,6 +716,124 @@ func TestChunksComeFromTheManifestTree(t *testing.T) {
 	}
 }
 
+// TestAcquireReportsEachFileAsItCompletes is the task page's other half. Epic called neither
+// OnFile nor OnProgress, so a 42 GB download showed 0 %, 0 bytes and no file list for an
+// hour — and because bytesDone only moves inside RecordFile, the page was not merely quiet,
+// it was wrong. Two files here share one chunk, which also pins the duplication count a
+// cache decision needs: two requests for one distinct chunk.
+func TestAcquireReportsEachFileAsItCompletes(t *testing.T) {
+	guid := [4]uint32{0xAA, 0xBB, 0xCC, 0xDD}
+	body := []byte("AAAABBBB")
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+	}
+	newLibraryStub(t, s)
+	s.asset = map[string]any{"elements": []any{map[string]any{
+		"buildVersion": "315f5d1", "label": "Live-Windows",
+		"manifests": []any{map[string]any{
+			"uri": s.server.URL + "/Builds/Org/o-TEST/Crab/default/build.manifest",
+		}},
+	}}}
+	s.chunk = epicChunkContainer(guid, body)
+	s.manifest = epicManifest(
+		EpicManifestMeta{AppName: "AppOne", BuildVersion: "315f5d1", LaunchExe: "a.txt"},
+		[]EpicManifestFile{
+			{Path: "a.txt", Sha1: hexSHA1(make([]byte, 20)),
+				ChunkParts: []EpicManifestChunkPart{{Guid: guid, Offset: 0, Size: 4}},
+				FileSize:   4},
+			{Path: "sub/b.txt", Sha1: hexSHA1(make([]byte, 20)),
+				ChunkParts: []EpicManifestChunkPart{{Guid: guid, Offset: 4, Size: 4}},
+				FileSize:   4},
+		})
+
+	var files []string
+	var sizes []int64
+	var lastDone, lastTotal int64
+	progressCalls := 0
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	defer slog.SetDefault(prev)
+	result, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: t.TempDir(), Platform: "windows",
+		OnFile: func(path string, size int64) {
+			files = append(files, path)
+			sizes = append(sizes, size)
+		},
+		OnProgress: func(done, total int64) {
+			progressCalls++
+			lastDone, lastTotal = done, total
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Files != 2 || result.TotalSize != 8 {
+		t.Fatalf("result = %+v, want two files and 8 bytes", result)
+	}
+	// Paths arrive relative to the version directory, as the contract states, in write
+	// order — the task page lists them in that order.
+	if len(files) != 2 || files[0] != "a.txt" || files[1] != "sub/b.txt" {
+		t.Errorf("OnFile paths = %v, want [a.txt sub/b.txt]", files)
+	}
+	if len(sizes) != 2 || sizes[0] != 4 || sizes[1] != 4 {
+		t.Errorf("OnFile sizes = %v, want 4 and 4", sizes)
+	}
+	if progressCalls != 2 || lastDone != 8 || lastTotal != 8 {
+		t.Errorf("OnProgress = %d calls, last %d/%d, want 2 calls ending 8/8",
+			progressCalls, lastDone, lastTotal)
+	}
+	// The number the chunk-cache decision needs, stated before the transfer so a
+	// cancelled run reports it too: two parts fetched for one distinct chunk means half
+	// the requests were repeats.
+	for _, want := range []string{"chunk_requests=2", "chunk_unique=1", "bytes=8"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log missing %q, want the run's cost reported:\n%s", want, logs.String())
+		}
+	}
+}
+
+// TestAcquireToleratesNilCallbacks keeps the contract honest: the provider may be called
+// without progress reporting at all, and must not panic.
+func TestAcquireToleratesNilCallbacks(t *testing.T) {
+	guid := [4]uint32{1, 2, 3, 4}
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+	}
+	newLibraryStub(t, s)
+	s.asset = map[string]any{"elements": []any{map[string]any{
+		"buildVersion": "b9", "label": "Live-Windows",
+		// The /Builds/ tree, not /manifest/: the manifest's own directory is tried as a
+		// chunk mirror, and a stub that serves the manifest from it hands back bytes
+		// whose magic is the manifest's — a real CDN 404s there.
+		"manifests": []any{map[string]any{
+			"uri": s.server.URL + "/Builds/Org/o-TEST/Crab/default/build.manifest",
+		}},
+	}}}
+	s.chunk = epicChunkContainer(guid, []byte("payload"))
+	s.manifest = epicManifest(EpicManifestMeta{AppName: "AppOne", BuildVersion: "b9"},
+		[]EpicManifestFile{{Path: "f.bin", Sha1: hexSHA1(make([]byte, 20)),
+			ChunkParts: []EpicManifestChunkPart{{Guid: guid, Size: 6}}, FileSize: 6}})
+
+	result, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: t.TempDir(), Platform: "windows",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Files != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
 // TestWriteEpicFileTakesTheChunkExtentNotTheChunk is the failure a real Satisfactory file
 // produced once the URL was right: "chunk C9AEAD… is 1048576 bytes, manifest declared 20370".
 // Epic pads every chunk to 1 MiB and shares it between files, so a part names an extent

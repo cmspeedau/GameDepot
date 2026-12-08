@@ -2001,6 +2001,28 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 	}
 
 	bases := epicChunkBases(asset)
+
+	// What the run will cost, stated before it starts so a cancelled or long-running
+	// ingest still reports it. Every chunk part is one request, and Epic shares one padded
+	// chunk between files, so the gap between parts and distinct GUIDs is exactly the
+	// transfer a chunk cache would save — measured rather than argued from the format.
+	var declared int64
+	var parts int
+	distinct := make(map[[4]uint32]bool, len(parsed.Chunks))
+	for i := range parsed.Files {
+		if len(parsed.Files[i].ChunkParts) == 0 {
+			continue
+		}
+		declared += parsed.Files[i].FileSize
+		for _, part := range parsed.Files[i].ChunkParts {
+			parts++
+			distinct[part.Guid] = true
+		}
+	}
+	slog.InfoContext(ctx, "epic build ready to stage",
+		"build", asset.BuildVersion, "files", len(parsed.Files), "bytes", declared,
+		"chunk_requests", parts, "chunk_unique", len(distinct), "mirrors", len(bases))
+
 	var (
 		total   int64
 		written int
@@ -2016,6 +2038,16 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 		}
 		total += n
 		written++
+		// Both callbacks, so a multi-gigabyte Epic ingest behaves like a GOG one on the
+		// task page: a file list, a byte count and an ETA. Without them the page reads 0%
+		// for an hour over a download running at full speed, which is worse than showing
+		// nothing — bytesDone only ever moves inside RecordFile.
+		if opts.OnFile != nil {
+			opts.OnFile(file.Path, n)
+		}
+		if opts.OnProgress != nil && declared > 0 {
+			opts.OnProgress(total, declared)
+		}
 	}
 	if written == 0 {
 		return store.Result{}, fmt.Errorf("epic: build %s staged no files", asset.BuildVersion)
