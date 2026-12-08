@@ -2239,9 +2239,15 @@ func (c *Client) downloadEpicChunk(ctx context.Context, bases []string, m *EpicB
 	return nil, fmt.Errorf("epic: no chunk mirror served chunk %s", guidHexUpper(guid))
 }
 
-// writeEpicFile assembles one decoded file from its chunk extents and moves it into
-// the staging tree. The assembled bytes are verified against the declared file size and
-// the unix executable flag from the manifest before the file is put in place.
+// writeEpicFile streams one file out of the chunk stream and moves it into the staging
+// tree. The assembled bytes are verified against the declared file size and the unix
+// executable flag from the manifest before the file is put in place.
+//
+// Each chunk is written straight into the file at its own offset rather than collected in
+// a buffer first. Assembling in memory made peak resident size equal the build's largest
+// single file — 8.06 GB for the live Satisfactory build, which drove a 14.87 GiB host into
+// 5.3 GiB of swap and makes the ingest impossible on any 4 or 8 GB homelab box. GOG's
+// writeFile has always streamed; this now matches it, and the peak is one inflated chunk.
 func (c *Client) writeEpicFile(ctx context.Context, root string, file EpicManifestFile,
 	bases []string, m *EpicBinaryManifest) (int64, error) {
 	if len(file.ChunkParts) == 0 {
@@ -2250,7 +2256,33 @@ func (c *Client) writeEpicFile(ctx context.Context, root string, file EpicManife
 	if err := unsafeEpicPath(file.Path); err != nil {
 		return 0, err
 	}
-	data := make([]byte, file.FileSize)
+	// Every extent is checked before anything is written, so a manifest that lies about a
+	// size fails here rather than leaving a half-built file behind.
+	for _, part := range file.ChunkParts {
+		if int64(part.FileOffset)+int64(part.Size) > int64(file.FileSize) {
+			return 0, fmt.Errorf("epic: %s: chunk at offset %d exceeds file size %d", file.Path, part.FileOffset, file.FileSize)
+		}
+	}
+
+	target := filepath.Join(root, filepath.FromSlash(file.Path))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return 0, fmt.Errorf("epic: staging: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".epic-*")
+	if err != nil {
+		return 0, fmt.Errorf("epic: staging: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		tmp.Close()
+		os.Remove(tmpName) // no-op once the rename succeeded
+	}()
+	// Sparse preallocation: the extents arrive in manifest order, not sequentially, and
+	// the last one defines the length, so the size is set up front and each write lands in
+	// its own hole.
+	if err := tmp.Truncate(file.FileSize); err != nil {
+		return 0, fmt.Errorf("epic: staging: %w", err)
+	}
 	for _, part := range file.ChunkParts {
 		chunk, err := c.downloadEpicChunk(ctx, bases, m, part.Guid)
 		if err != nil {
@@ -2268,27 +2300,9 @@ func (c *Client) writeEpicFile(ctx context.Context, root string, file EpicManife
 			return 0, fmt.Errorf("epic: %s: chunk %s holds %d bytes, the part needs %d at offset %d",
 				file.Path, guidHexUpper(part.Guid), len(chunk), part.Size, part.Offset)
 		}
-		if int64(part.FileOffset)+int64(part.Size) > int64(file.FileSize) {
-			return 0, fmt.Errorf("epic: %s: chunk at offset %d exceeds file size %d", file.Path, part.FileOffset, file.FileSize)
+		if _, err := tmp.WriteAt(chunk[start:end], int64(part.FileOffset)); err != nil {
+			return 0, fmt.Errorf("epic: %s: staging write: %w", file.Path, err)
 		}
-		copy(data[part.FileOffset:], chunk[start:end])
-	}
-
-	target := filepath.Join(root, filepath.FromSlash(file.Path))
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return 0, fmt.Errorf("epic: staging: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".epic-*")
-	if err != nil {
-		return 0, fmt.Errorf("epic: staging: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		tmp.Close()
-		os.Remove(tmpName) // no-op once the rename succeeded
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		return 0, fmt.Errorf("epic: staging: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		return 0, fmt.Errorf("epic: staging: %w", err)

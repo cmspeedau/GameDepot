@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -205,6 +206,13 @@ type libraryStub struct {
 	// e.g. "Windows"), which is what the library now builds its game list and its
 	// per-title platforms from. A platform absent here answers an empty list.
 	assetsByPlatform map[string]any
+	// chunksByGuid serves a distinct chunk body per GUID (Epic's upper-case hex form) from
+	// the CDN-shaped /Builds/ tree, for tests where one file spans several chunks.
+	chunksByGuid map[string][]byte
+	// observeChunkRequest, when set, runs on every chunk served from the CDN-shaped tree.
+	// It exists so a test can sample the process heap at the moment the assembly is
+	// largest, which is the only way to tell a streamed writer from a buffered one.
+	observeChunkRequest func()
 }
 
 func newLibraryStub(t *testing.T, s *libraryStub) {
@@ -314,6 +322,24 @@ func newLibraryStub(t *testing.T, s *libraryStub) {
 		case strings.HasSuffix(r.URL.Path, ".manifest"):
 			w.Write(s.manifest)
 		case strings.HasSuffix(r.URL.Path, ".chunk"):
+			if s.observeChunkRequest != nil {
+				s.observeChunkRequest()
+			}
+			// A build's chunks are distinct objects, so a test that needs two
+			// different bodies serves them by the GUID in the name.
+			if s.chunksByGuid != nil {
+				for _, seg := range strings.Split(r.URL.Path, "/") {
+					name := strings.TrimSuffix(seg, ".chunk")
+					if i := strings.Index(name, "_"); i >= 0 {
+						if body, ok := s.chunksByGuid[strings.ToUpper(name[i+1:])]; ok {
+							w.Write(body)
+							return
+						}
+					}
+				}
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			w.Write(s.chunk)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -794,6 +820,142 @@ func TestAcquireReportsEachFileAsItCompletes(t *testing.T) {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log missing %q, want the run's cost reported:\n%s", want, logs.String())
 		}
+	}
+}
+
+// TestWriteEpicFileStreamsEveryPartInOrder is the streaming rewrite's guard. Epic stores
+// neither a file's length nor its part offsets: parseEpicFiles derives FileOffset by
+// accumulating part sizes and FileSize as their sum, exactly as legendary does
+// (fm.file_size = sum(c.size for c in chunk_parts)). A file is therefore always a
+// contiguous run of extents with no holes, and the property the buffered writer had — the
+// concatenation of the parts, in manifest order, is the file — is the one the streamed
+// writer must keep. Three parts from three distinct chunks is the smallest case that shows
+// ordering, and the byte count is what a truncated write would break.
+func TestWriteEpicFileStreamsEveryPartInOrder(t *testing.T) {
+	guidA := [4]uint32{0xA1, 0, 0, 0}
+	guidB := [4]uint32{0xB2, 0, 0, 0}
+	guidC := [4]uint32{0xC3, 0, 0, 0}
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+		chunksByGuid: map[string][]byte{
+			guidHexUpper(guidA): epicChunkContainer(guidA, []byte("first-block")),
+			guidHexUpper(guidB): epicChunkContainer(guidB, []byte("second-block!")),
+			guidHexUpper(guidC): epicChunkContainer(guidC, []byte("third-chunk!!")),
+		},
+	}
+	newLibraryStub(t, s)
+	s.asset = map[string]any{"elements": []any{map[string]any{
+		"buildVersion": "b1", "label": "Live-Windows",
+		"manifests": []any{map[string]any{
+			"uri": s.server.URL + "/Builds/Org/o-TEST/Crab/default/build.manifest",
+		}},
+	}}}
+	parts := []EpicManifestChunkPart{
+		{Guid: guidA, Size: uint32(len("first-block"))},
+		{Guid: guidB, Size: uint32(len("second-block!"))},
+		{Guid: guidC, Size: uint32(len("third-chunk!!"))},
+	}
+	s.manifest = epicManifest(EpicManifestMeta{AppName: "AppOne", BuildVersion: "b1"},
+		[]EpicManifestFile{{Path: "a/b/game.pak", Sha1: hexSHA1(make([]byte, 20)), ChunkParts: parts}})
+
+	dir := t.TempDir()
+	result, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: dir, Platform: "windows",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "first-block" + "second-block!" + "third-chunk!!"
+	if result.TotalSize != int64(len(want)) {
+		t.Fatalf("total = %d, want %d: the file's size is the sum of its parts",
+			result.TotalSize, len(want))
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "b1", "a/b/game.pak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("file = %q, want the parts concatenated in manifest order %q", got, want)
+	}
+}
+
+// TestEpicFileAssemblyDoesNotHoldTheWholeFileInMemory is the guard for the streaming
+// rewrite. Behaviour is identical either way — the concatenation of parts is the file — so
+// no correctness test can tell them apart; only peak memory can.
+//
+// The file here is 32 MiB across 32 parts of one shared 1 MiB chunk. A buffered writer
+// holds the 32 MiB assembly live until the last part lands, so the heap is high at every
+// chunk request; a streaming writer holds one inflated chunk and writes it straight through.
+// Sampling inside the handler is what makes that visible: it runs in this same process, at
+// the moment the assembly is at its fullest.
+//
+// This is not a micro-benchmark with a threshold picked to pass. The live Satisfactory build
+// put an 8.06 GB .ucas into RAM and drove a 14.87 GiB host into 5.3 GiB of swap, which is
+// what makes large titles impossible on ordinary homelab boxes.
+func TestEpicFileAssemblyDoesNotHoldTheWholeFileInMemory(t *testing.T) {
+	guid := [4]uint32{0x5E, 0, 0, 0}
+	block := make([]byte, 1024*1024)
+	for i := range block {
+		block[i] = byte(i)
+	}
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+		chunksByGuid: map[string][]byte{guidHexUpper(guid): epicChunkContainer(guid, block)},
+	}
+	newLibraryStub(t, s)
+	s.asset = map[string]any{"elements": []any{map[string]any{
+		"buildVersion": "b1", "label": "Live-Windows",
+		"manifests": []any{map[string]any{
+			"uri": s.server.URL + "/Builds/Org/o-TEST/Crab/default/build.manifest",
+		}},
+	}}}
+	const parts = 32
+	chunkParts := make([]EpicManifestChunkPart, parts)
+	for i := range chunkParts {
+		chunkParts[i] = EpicManifestChunkPart{Guid: guid, Size: uint32(len(block))}
+	}
+	s.manifest = epicManifest(EpicManifestMeta{AppName: "AppOne", BuildVersion: "b1"},
+		[]EpicManifestFile{{Path: "huge.pak", Sha1: hexSHA1(make([]byte, 20)), ChunkParts: chunkParts}})
+
+	var before runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	peak := uint64(0)
+	restore := s.observeChunkRequest
+	s.observeChunkRequest = func() {
+		var now runtime.MemStats
+		runtime.ReadMemStats(&now)
+		if now.HeapAlloc > peak {
+			peak = now.HeapAlloc
+		}
+	}
+	defer func() { s.observeChunkRequest = restore }()
+
+	dir := t.TempDir()
+	if _, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: dir, Platform: "windows",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The file is 32 MiB; a buffered assembly is live above the baseline for most of the
+	// run. Allow generous headroom for the test binary itself and still catch the
+	// regression: streaming stays within a couple of chunks of the baseline.
+	if over := int64(peak) - int64(before.HeapAlloc); over > 12*1024*1024 {
+		t.Errorf("heap rose by %d MiB while assembling a %d MiB file; the file is being buffered in memory",
+			over/(1024*1024), parts)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "b1", "huge.pak")); err != nil {
+		t.Fatal(err)
+	} else if info.Size() != int64(parts)*int64(len(block)) {
+		t.Errorf("file is %d bytes, want %d", info.Size(), int64(parts)*int64(len(block)))
 	}
 }
 
