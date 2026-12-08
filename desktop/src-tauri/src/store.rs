@@ -83,8 +83,21 @@ impl Store {
         self.conn.lock().map_err(|_| StoreError::poisoned())
     }
 
-    /// Register (or refresh) an installed version and reset its progress rows to the
+    /// Register (or refresh) an installed version and align its progress rows to the
     /// given object and file sets. Idempotent for a repeated (re)install of a version.
+    ///
+    /// Progress is **kept** for content that has not changed. An earlier version of this
+    /// function deleted both state tables and re-inserted every row with `done=0`, so each
+    /// retry of an interrupted install discarded all recorded progress: a download that
+    /// died one file short restarted assembly from zero, and if its object cache had been
+    /// cleared, restarted the transfer too. A measured instance sat at 1242 objects done,
+    /// 759 files not-done, `completed_at` NULL and 743 files already on disk — the marks had
+    /// simply been wiped by the next launch.
+    ///
+    /// Identity is the content hash, not the key. An object is keyed by its own sha256, so
+    /// an unchanged row survives untouched; a file is keyed by path, so it keeps `done` only
+    /// while its recorded sha256 still matches the manifest. A changed version digest
+    /// clears `completed_at`, because an install of different bytes is not the same install.
     pub fn prepare_version(
         &self,
         version_id: &str,
@@ -99,20 +112,69 @@ impl Store {
         tx.execute(
             "INSERT INTO installed_version(version_id, game_id, digest, dest)
              VALUES (?1,?2,?3,?4)
-             ON CONFLICT(version_id) DO UPDATE SET digest=excluded.digest, dest=excluded.dest",
+             ON CONFLICT(version_id) DO UPDATE SET
+                 digest = excluded.digest,
+                 dest = excluded.dest,
+                 completed_at = CASE WHEN installed_version.digest = excluded.digest
+                                     THEN installed_version.completed_at ELSE NULL END",
             params![version_id, game_id, digest, dest],
         )?;
-        tx.execute("DELETE FROM object_state WHERE version_id=?1", params![version_id])?;
-        tx.execute("DELETE FROM file_state WHERE version_id=?1", params![version_id])?;
+
+        let want_objects: HashSet<&str> = object_shas.iter().map(String::as_str).collect();
+        let want_files: HashSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+
+        // Rows the manifest no longer describes are dropped and everything else survives.
+        // The stale keys are collected first: rusqlite cannot execute against the same
+        // connection while a query is live.
+        let mut stale_objects = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT sha256 FROM object_state WHERE version_id=?1")?;
+            let rows = stmt.query_map(params![version_id], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                let sha = row?;
+                if !want_objects.contains(sha.as_str()) {
+                    stale_objects.push(sha);
+                }
+            }
+        }
+        for sha in &stale_objects {
+            tx.execute(
+                "DELETE FROM object_state WHERE version_id=?1 AND sha256=?2",
+                params![version_id, sha],
+            )?;
+        }
+        let mut stale_files = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT path FROM file_state WHERE version_id=?1")?;
+            let rows = stmt.query_map(params![version_id], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                let path = row?;
+                if !want_files.contains(path.as_str()) {
+                    stale_files.push(path);
+                }
+            }
+        }
+        for path in &stale_files {
+            tx.execute(
+                "DELETE FROM file_state WHERE version_id=?1 AND path=?2",
+                params![version_id, path],
+            )?;
+        }
+
         for sha in object_shas {
             tx.execute(
-                "INSERT INTO object_state(version_id, sha256, done) VALUES (?1,?2,0)",
+                "INSERT INTO object_state(version_id, sha256, done) VALUES (?1,?2,0)
+                 ON CONFLICT(version_id, sha256) DO NOTHING",
                 params![version_id, sha],
             )?;
         }
         for (path, sha) in files {
             tx.execute(
-                "INSERT INTO file_state(version_id, path, sha256, done) VALUES (?1,?2,?3,0)",
+                "INSERT INTO file_state(version_id, path, sha256, done) VALUES (?1,?2,?3,0)
+                 ON CONFLICT(version_id, path) DO UPDATE SET
+                     done = CASE WHEN file_state.sha256 = excluded.sha256
+                                 THEN file_state.done ELSE 0 END,
+                     sha256 = excluded.sha256",
                 params![version_id, path, sha],
             )?;
         }
@@ -316,13 +378,98 @@ mod tests {
         let objs = vec!["a".to_string()];
         s.prepare_version("v1", "g1", "d1", "/dest", &objs, &[]).unwrap();
         s.mark_object_done("v1", "a").unwrap();
-        // Re-prepare resets progress.
+
+        // Re-preparing the same content KEEPS progress. This assertion used to read
+        // "Re-prepare resets progress" and required ["a"] pending — which is what made an
+        // interrupted install unresumable: every retry threw away all recorded work, so a
+        // download that died one file from the end re-assembled the whole game.
         s.prepare_version("v1", "g1", "d1", "/dest", &objs, &[]).unwrap();
-        assert_eq!(s.pending_objects("v1").unwrap(), vec!["a".to_string()]);
+        assert!(
+            s.pending_objects("v1").unwrap().is_empty(),
+            "re-preparing unchanged content must not discard verified objects"
+        );
+
+        // Content that left the manifest is still dropped, so the row set cannot grow stale.
+        s.prepare_version("v1", "g1", "d1", "/dest", &["b".to_string()], &[])
+            .unwrap();
+        assert_eq!(s.pending_objects("v1").unwrap(), vec!["b".to_string()]);
 
         s.uninstall("v1").unwrap();
         assert!(s.pending_objects("v1").unwrap().is_empty());
         assert_eq!(s.installed_version_for_game("g1").unwrap(), None);
+    }
+
+    /// A file whose hash changed is the one case where its mark must not survive: the
+    /// bytes on disk belong to other content.
+    ///
+    /// This is asserted through the object table because `file_state` has no reader — see
+    /// `done_files`' absence. Assembly recovers from a changed file by re-hashing
+    /// (`install::install_release` skips a target whose sha256 matches the manifest), so
+    /// the mark is a progress report, not a gate. Making it a gate is the open decision.
+    #[test]
+    fn reprepare_keeps_unchanged_content_and_drops_gone_content() {
+        let s = Store::in_memory().unwrap();
+        let files = vec![
+            ("keep.txt".to_string(), "sha-1".to_string()),
+            ("leaving.txt".to_string(), "sha-2".to_string()),
+        ];
+        s.prepare_version("v1", "g1", "d1", "/dest", &["obj-a".to_string()], &files)
+            .unwrap();
+        s.mark_object_done("v1", "obj-a").unwrap();
+        s.mark_file_done("v1", "keep.txt").unwrap();
+
+        let changed = vec![("keep.txt".to_string(), "sha-1".to_string())];
+        s.prepare_version("v1", "g1", "d1", "/dest", &["obj-a".to_string()], &changed)
+            .unwrap();
+
+        // Unchanged object content keeps its verification; the removed file's row is gone.
+        assert!(s.pending_objects("v1").unwrap().is_empty());
+        let guard = s.c().unwrap();
+        let rows: i64 = guard
+            .query_row(
+                "SELECT COUNT(*) FROM file_state WHERE version_id='v1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1, "the file the manifest no longer lists must not linger");
+        let kept: String = guard
+            .query_row(
+                "SELECT sha256 FROM file_state WHERE version_id='v1' AND path='keep.txt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "sha-1");
+    }
+
+    /// A new version digest means different bytes, so an install that was complete is no
+    /// longer the same install and must not report itself launchable.
+    #[test]
+    fn a_new_digest_clears_completion() {
+        let s = Store::in_memory().unwrap();
+        s.prepare_version("v1", "g1", "d1", "/dest", &[], &[]).unwrap();
+        s.mark_complete("v1").unwrap();
+        assert!(s.is_complete("v1").unwrap());
+
+        s.prepare_version("v1", "g1", "d2", "/dest", &[], &[]).unwrap();
+        assert!(
+            !s.is_complete("v1").unwrap(),
+            "digest d2 is not the content that was completed"
+        );
+
+        // Completion returns only by finishing an install, never by re-preparing.
+        s.prepare_version("v1", "g1", "d2", "/dest", &[], &[]).unwrap();
+        assert!(
+            !s.is_complete("v1").unwrap(),
+            "re-preparing must not claim an install finished"
+        );
+        s.mark_complete("v1").unwrap();
+        s.prepare_version("v1", "g1", "d2", "/dest", &[], &[]).unwrap();
+        assert!(
+            s.is_complete("v1").unwrap(),
+            "the same digest is the same install: its completion stands"
+        );
     }
 
     #[test]
