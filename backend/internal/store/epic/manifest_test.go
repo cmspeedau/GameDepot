@@ -6,6 +6,8 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -74,14 +76,42 @@ func epicManifestVersioned(m EpicManifestMeta, files []EpicManifestFile, fmlVers
 	meta.fstr("") // prereq args
 
 	cdl := &epicBuf{}
-	cdl.u8(0)                 // version
-	cdl.u32(1)                // chunk count
-	cdl.raw(make([]byte, 16)) // guid
-	cdl.raw(make([]byte, 8))  // hash
-	cdl.raw(make([]byte, 20)) // sha1
-	cdl.u8(0)                 // group
-	cdl.u32(0)                // window size, uncompressed
-	cdl.i64(0)                // file size, int64: the compressed bytes to download
+	cdl.u8(0) // version
+	// The chunk list is built from the GUIDs the file list actually references, because
+	// the downloader looks each one up to get the hash and group its URL is named after.
+	// A fixture whose list holds an unrelated chunk passes here and fails on Epic, which
+	// is exactly the mistake the live manifest just exposed.
+	var guids [][4]uint32
+	seen := map[[4]uint32]bool{}
+	for _, f := range files {
+		for _, p := range f.ChunkParts {
+			if !seen[p.Guid] {
+				seen[p.Guid] = true
+				guids = append(guids, p.Guid)
+			}
+		}
+	}
+	cdl.u32(uint32(len(guids)))
+	for _, g := range guids { // sweep 1: guids
+		for _, w := range g {
+			cdl.u32(w)
+		}
+	}
+	for range guids { // sweep 2: hashes
+		cdl.i64(0)
+	}
+	for range guids { // sweep 3: sha1s
+		cdl.raw(make([]byte, 20))
+	}
+	for range guids { // sweep 4: stored group bytes, superseded by the crc32
+		cdl.u8(0)
+	}
+	for range guids { // sweep 5: window sizes, uncompressed
+		cdl.u32(0)
+	}
+	for range guids { // sweep 6: file sizes, int64: the compressed bytes to download
+		cdl.i64(0)
+	}
 
 	fml := &epicBuf{}
 	fml.u8(fmlVersion)
@@ -165,67 +195,254 @@ func epicManifestVersioned(m EpicManifestMeta, files []EpicManifestFile, fmlVers
 	return out.b
 }
 
-// ---------- chunk data list widths ----------
+// epicChunkContainer wraps payload bytes the way Epic's CDN serves one chunk: a header that
+// names the GUID, the hash and the payload length, then a zlib stream. The header is 66
+// bytes at header version 3, which is what legendary's Chunk.write produces.
+func epicChunkContainer(guid [4]uint32, payload []byte) []byte {
+	compressed := zlibCompress(payload)
+	b := &epicBuf{}
+	b.u32(0xB1FE3AA2) // magic
+	b.u32(3)          // header version
+	b.u32(66)         // header size
+	b.u32(uint32(len(compressed)))
+	for _, w := range guid {
+		b.u32(w)
+	}
+	b.i64(0)                    // hash
+	b.u8(1)                     // storedAs: compressed
+	b.raw(make([]byte, 20))     // sha1
+	b.u8(3)                     // hash type
+	b.u32(uint32(len(payload))) // uncompressed size
+	b.raw(compressed)
+	return b.b
+}
 
-// TestSkipEpicChunksConsumesEpicOwnRecord pins the per-chunk width Epic actually writes:
-// guid 16, hash 8, sha1 20, group 1, window 4 and a **signed 64-bit** file size — 57 bytes.
+// TestChunkPathMatchesEpicNaming pins the download path Epic actually serves. The project
+// requested a lowercase hex GUID under a two-character directory taken from the GUID itself,
+// which matches nothing on Epic's CDN: the directory depends on the manifest's serialisation
+// version, the group is a crc32 of the packed GUID modulo 100, and the file name carries the
+// chunk's 64-bit hash in upper-case hex before the upper-case GUID.
+func TestChunkPathMatchesEpicNaming(t *testing.T) {
+	guid := [4]uint32{0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00}
+	chunk := EpicManifestChunk{Guid: guid, Hash: 0x0123456789ABCDEF, GroupNum: epicGroupNum(guid)}
+	m := &EpicBinaryManifest{Version: 17, Chunks: []EpicManifestChunk{chunk}}
+	m.chunkByGuid = map[[4]uint32]EpicManifestChunk{guid: chunk}
+
+	got := m.ChunkPath(chunk)
+	want := fmt.Sprintf("ChunksV4/%02d/%016X_%08X%08X%08X%08X.chunk",
+		chunk.GroupNum, chunk.Hash, guid[0], guid[1], guid[2], guid[3])
+	if got != want {
+		t.Errorf("path = %q, want %q", got, want)
+	}
+	if chunk.GroupNum >= 100 {
+		t.Errorf("group = %d, want the crc32 modulo 100", chunk.GroupNum)
+	}
+	// The directory follows the version, not a guess.
+	for _, tc := range []struct {
+		version uint32
+		dir     string
+	}{{2, "Chunks"}, {3, "ChunksV2"}, {6, "ChunksV3"}, {15, "ChunksV4"}, {22, "ChunksV5"}} {
+		if name := chunkDirName(tc.version); name != tc.dir {
+			t.Errorf("version %d directory = %q, want %q", tc.version, name, tc.dir)
+		}
+	}
+
+	// Version 22 switches to the base64 form with the secret segment.
+	encrypted := &EpicBinaryManifest{Version: 22}
+	chunk.SecretGuid = [4]uint32{1, 2, 3, 4}
+	path := encrypted.ChunkPath(chunk)
+	if !strings.HasPrefix(path, "ChunksV5/") || !strings.Contains(path, ".chunk") {
+		t.Errorf("version 22 path = %q, want the ChunksV5 base64 form", path)
+	}
+	if strings.Contains(path, "0123456789ABCDEF") {
+		t.Errorf("version 22 path = %q, want base64 segments, not hex", path)
+	}
+	// A zero secret GUID is the "plain" branch.
+	chunk.SecretGuid = [4]uint32{}
+	if p := encrypted.ChunkPath(chunk); !strings.Contains(p, "/plain/") {
+		t.Errorf("path = %q, want the plain segment when there is no secret", p)
+	}
+
+	// The lookup the downloader depends on: a GUID the list does not hold is an error,
+	// not a silent wrong URL.
+	if _, ok := m.Chunk([4]uint32{7, 7, 7, 7}); ok {
+		t.Error("an unknown GUID resolved")
+	}
+	if _, ok := m.Chunk(guid); !ok {
+		t.Error("the chunk list does not resolve the GUID the file list references")
+	}
+}
+
+// TestDecodeEpicChunkInflatesTheContainer covers the chunk body itself: the CDN response is
+// a container with a 66-byte header and a zlib payload, so the file bytes are what comes out
+// of the stream, not what goes in.
+func TestDecodeEpicChunkInflatesTheContainer(t *testing.T) {
+	guid := [4]uint32{9, 8, 7, 6}
+	payload := []byte("the bytes the installed file holds")
+	raw := epicChunkContainer(guid, payload)
+
+	chunk, err := decodeEpicChunk(raw)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !bytes.Equal(chunk.Data, payload) {
+		t.Errorf("data = %q, want the inflated payload", chunk.Data)
+	}
+	if chunk.Guid != guid {
+		t.Errorf("guid = %x, want %x", chunk.Guid, guid)
+	}
+
+	// A body that is not a chunk container must be refused: that is what makes a wrong
+	// CDN mirror fall through to the next instead of writing garbage into the install.
+	if _, err := decodeEpicChunk([]byte("<html>not found</html>")); err == nil {
+		t.Error("a non-container body decoded")
+	} else if !strings.Contains(err.Error(), "magic") {
+		t.Errorf("err = %v, want it to name the magic", err)
+	}
+
+	// Truncated payload: declared longer than the body holds.
+	short := append([]byte{}, raw[:len(raw)-5]...)
+	if _, err := decodeEpicChunk(short); err == nil {
+		t.Error("a truncated chunk payload decoded")
+	}
+}
+
+// TestDecodeEpicChunkRefusesEncryptedWithoutSecrets keeps an encrypted chunk from producing
+// bytes nobody can interpret.
+func TestDecodeEpicChunkRefusesEncryptedWithoutSecrets(t *testing.T) {
+	b := &epicBuf{}
+	b.u32(0xB1FE3AA2)
+	b.u32(3)  // header version
+	b.u32(66) // header size
+	b.u32(4)  // compressed size
+	for _, w := range [4]uint32{1, 2, 3, 4} {
+		b.u32(w)
+	}
+	b.i64(0)  // hash
+	b.u8(0x2) // storedAs: encrypted
+	b.raw(make([]byte, 20))
+	b.u8(3)
+	b.u32(4)
+	b.raw([]byte("data"))
+
+	if _, err := decodeEpicChunk(b.b); !errors.Is(err, ErrChunkEncrypted) {
+		t.Fatalf("err = %v, want ErrChunkEncrypted", err)
+	}
+}
+
+// ---------- chunk data list: passes, widths and the values the URL needs ----------
+
+// TestReadEpicChunksFollowsEpicOwnPasses pins the chunk list's layout: Epic writes six
+// sweeps — all GUIDs, then all hashes, then all SHA-1s, then all group bytes, then all
+// window sizes, then all file sizes — and the file size is a signed 64-bit value.
 //
-// The project read that last field as 32 bits, so every chunk left four bytes unconsumed.
-// On the account that produced "chunk data list spans 114900 bytes, declared 1637334" the
-// count was 28725, and 28725 × 4 is exactly 114900. A fixture written with the same wrong
-// width agreed with the parser and could not see it, which is why this test drives the
-// skipper directly instead of going through the fixture.
-func TestSkipEpicChunksConsumesEpicOwnRecord(t *testing.T) {
+// Two mistakes lived here at once. Reading the list as one record per chunk is invisible
+// unless the list holds more than one entry, and reading the file size as 32 bits leaves
+// four bytes unconsumed per chunk: the live build reported "chunk data list spans 114900
+// bytes" with 28725 chunks, and 28725 × 4 is exactly that. The values are checked as well as
+// the boundary, because the download URL is built from the hash and the GUID.
+func TestReadEpicChunksFollowsEpicOwnPasses(t *testing.T) {
 	const n = 1000
 	b := &epicBuf{}
-	for i := 0; i < n; i++ {
-		b.raw(make([]byte, 16)) // guid
-		b.raw(make([]byte, 8))  // hash
-		b.raw(make([]byte, 20)) // sha1
-		b.u8(0)                 // group
-		b.u32(0)                // window size
-		b.i64(int64(i))         // file size
+	for i := 0; i < n; i++ { // guids
+		b.u32(uint32(i))
+		b.u32(uint32(i * 2))
+		b.u32(uint32(i * 3))
+		b.u32(uint32(i * 4))
 	}
+	for i := 0; i < n; i++ { // hashes
+		b.i64(int64(i) * 7)
+	}
+	for i := 0; i < n; i++ { // sha1s
+		b.raw(make([]byte, 20))
+	}
+	for i := 0; i < n; i++ { // stored group bytes, superseded by the crc32
+		b.u8(byte(i % 100))
+	}
+	for i := 0; i < n; i++ { // window sizes
+		b.u32(1024)
+	}
+	for i := 0; i < n; i++ { // file sizes, int64
+		b.i64(int64(i) * 11)
+	}
+
 	c := newEpicCursor(b.b)
-	if err := skipEpicChunks(c, n, false); err != nil {
+	chunks, err := readEpicChunks(c, n)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if c.pos != len(b.b) {
-		t.Errorf("cursor stopped at %d of %d: %d bytes per chunk, want %d",
+		t.Fatalf("cursor stopped at %d of %d: the sweeps are %d bytes per chunk, want %d",
 			c.pos, len(b.b), c.pos/n, len(b.b)/n)
 	}
 	if len(b.b)/n != 57 {
 		t.Errorf("record width = %d, want 57 as Epic writes it", len(b.b)/n)
 	}
+	last := chunks[n-1]
+	want := EpicManifestChunk{
+		Guid:     [4]uint32{uint32(n - 1), uint32((n - 1) * 2), uint32((n - 1) * 3), uint32((n - 1) * 4)},
+		Hash:     uint64(n-1) * 7,
+		GroupNum: epicGroupNum([4]uint32{uint32(n - 1), uint32((n - 1) * 2), uint32((n - 1) * 3), uint32((n - 1) * 4)}),
+	}
+	if last.Guid != want.Guid || last.Hash != want.Hash {
+		t.Errorf("last chunk = %+v, want %+v: a pass read out of order scrambles the URL", last, want)
+	}
+	if last.GroupNum >= 100 {
+		t.Errorf("group number = %d, want the crc32 modulo 100", last.GroupNum)
+	}
 }
 
-// TestSkipEpicChunksReadsTheSerialisationVersionTail covers the other half of the same
-// reading: the secret GUID, compressed window and encryption tag are gated by the
-// manifest's serialisation version, not by the chunk list's own version byte — so the
-// caller must pass the header's value.
-func TestSkipEpicChunksReadsTheSerialisationVersionTail(t *testing.T) {
+// TestReadEpicChunkSecretsFollowsTheVersionTail covers the serialisation-version-22 fields:
+// three more sweeps after the six, gated by the header's version rather than the chunk
+// list's own byte.
+func TestReadEpicChunkSecretsFollowsTheVersionTail(t *testing.T) {
 	const n = 8
 	b := &epicBuf{}
 	for i := 0; i < n; i++ {
-		b.raw(make([]byte, 16))
-		b.raw(make([]byte, 8))
-		b.raw(make([]byte, 20))
-		b.u8(0)
+		b.u32(uint32(i + 1))
 		b.u32(0)
-		b.i64(0)
-		b.raw(make([]byte, 16)) // secret guid
-		b.u32(0)                // compressed window size
-		b.raw(make([]byte, 16)) // encryption tag
+		b.u32(0)
+		b.u32(0)
 	}
+	for i := 0; i < n; i++ { // hashes, sha1s, groups, windows, file sizes
+		b.i64(0)
+	}
+	for i := 0; i < n; i++ {
+		b.raw(make([]byte, 20))
+	}
+	for i := 0; i < n; i++ {
+		b.u8(0)
+	}
+	for i := 0; i < n; i++ {
+		b.u32(0)
+	}
+	for i := 0; i < n; i++ {
+		b.i64(0)
+	}
+	base := len(b.b)
+	for i := 0; i < n; i++ { // secret guids
+		b.raw(make([]byte, 16))
+	}
+	for i := 0; i < n; i++ { // compressed window sizes
+		b.u32(0)
+	}
+	for i := 0; i < n; i++ { // encryption tags
+		b.raw(make([]byte, 16))
+	}
+
 	c := newEpicCursor(b.b)
-	if err := skipEpicChunks(c, n, true); err != nil {
+	chunks, err := readEpicChunks(c, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.pos != base {
+		t.Fatalf("main sweeps stopped at %d, want %d: %d bytes per chunk", c.pos, base, c.pos/n)
+	}
+	if err := readEpicChunkSecrets(c, chunks); err != nil {
 		t.Fatal(err)
 	}
 	if c.pos != len(b.b) {
-		t.Errorf("cursor stopped at %d of %d, want the 93-byte record read whole", c.pos, len(b.b))
-	}
-	if len(b.b)/n != 93 {
-		t.Errorf("versioned record width = %d, want 93", len(b.b)/n)
+		t.Errorf("tail stopped at %d of %d, want the 93-byte record read whole", c.pos, len(b.b))
 	}
 }
 

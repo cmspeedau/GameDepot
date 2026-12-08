@@ -304,6 +304,21 @@ func newLibraryStub(t *testing.T, s *libraryStub) {
 	mux.HandleFunc("/chunk/", func(w http.ResponseWriter, r *http.Request) {
 		w.Write(s.chunk)
 	})
+	// A tree shaped like Epic's real CDN: one build's manifest and its chunks sit under
+	// the same directory, distinguished only by extension. Nothing in this handler is
+	// registered as a chunk base, so a request that lands here can only have come from a
+	// base derived from the manifest URI.
+	mux.HandleFunc("/Builds/", func(w http.ResponseWriter, r *http.Request) {
+		s.calls = append(s.calls, r.URL.Path)
+		switch {
+		case strings.HasSuffix(r.URL.Path, ".manifest"):
+			w.Write(s.manifest)
+		case strings.HasSuffix(r.URL.Path, ".chunk"):
+			w.Write(s.chunk)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
 	srv := httptest.NewServer(mux)
 	s.server = srv
 	t.Cleanup(srv.Close)
@@ -606,7 +621,9 @@ func TestAcquireFollowsEveryManifestURIEpicOffers(t *testing.T) {
 		},
 		"meta": map[string]any{"chunkBaseUrls": []any{s.server.URL + "/chunk/"}},
 	}}}
-	s.chunk = chunkBody
+	// Epic serves a chunk as a container with its own header and a zlib payload, not as
+	// the file bytes themselves.
+	s.chunk = epicChunkContainer([4]uint32{0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00}, chunkBody)
 	m := EpicManifestMeta{
 		DataVersion: 0, FeatureLevel: 17, AppName: "AppOne", BuildVersion: "4226454",
 		LaunchExe: "Game/App.exe",
@@ -628,6 +645,74 @@ func TestAcquireFollowsEveryManifestURIEpicOffers(t *testing.T) {
 	}
 	if result.Files != 1 {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+// TestChunksComeFromTheManifestTree is the requirement the live failure exposed: Epic serves
+// a build's chunks from the same directory as its manifest, and the build response carries no
+// separate chunk host at all. legendary derives base_urls from the manifest URIs
+// (manifest['uri'].rpartition('/')[0]) and requests base_url + '/' + chunk.path. A request
+// that lands under /Builds/ here can only have come from that derivation, because nothing in
+// this response names a chunk mirror.
+func TestChunksComeFromTheManifestTree(t *testing.T) {
+	chunkBody := []byte("epic chunk payload")
+	guid := [4]uint32{0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00}
+	s := &libraryStub{
+		auth:  "Bearer test-token",
+		asset: map[string]any{"elements": []any{map[string]any{"buildVersion": "b1"}}},
+		ownedAssets: []any{
+			map[string]any{"appName": "AppOne", "namespace": "ns1", "catalogItemId": "item1"},
+		},
+	}
+	newLibraryStub(t, s)
+	s.asset = map[string]any{"elements": []any{map[string]any{
+		"buildVersion": "4226454", "label": "Live-Windows",
+		"manifests": []any{map[string]any{
+			"uri": s.server.URL + "/Builds/Org/o-TEST/Crab/default/build.manifest",
+			"queryParams": []any{
+				map[string]any{"name": "f_token", "value": "1796686831_deadbeef"},
+			},
+		}},
+		// Deliberately no meta.chunkBaseUrls, no chunkBaseDurls, no distributionPoint.
+	}}}
+	s.chunk = epicChunkContainer(guid, chunkBody)
+	m := EpicManifestMeta{
+		DataVersion: 0, FeatureLevel: 17, AppName: "AppOne", BuildVersion: "4226454",
+		LaunchExe: "Game/App.exe",
+	}
+	s.manifest = epicManifest(m, []EpicManifestFile{{
+		Path: "Game/App.exe", Sha1: hexSHA1(make([]byte, 20)), Flags: epicUnixExecutable,
+		ChunkParts: []EpicManifestChunkPart{{
+			Guid: guid, Offset: 0, Size: uint32(len(chunkBody)), FileOffset: 0}},
+		FileSize: int64(len(chunkBody)),
+	}})
+
+	result, err := s.client().Acquire(context.Background(), "ns1/item1", store.AcquireOptions{
+		StagingDir: t.TempDir(), Platform: "windows",
+	})
+	if err != nil {
+		t.Fatalf("the manifest's own tree must serve the chunks: %v", err)
+	}
+	if result.Files != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+	var chunkPath string
+	for _, c := range s.calls {
+		if strings.HasSuffix(c, ".chunk") {
+			chunkPath = c
+		}
+	}
+	if chunkPath == "" {
+		t.Fatalf("no chunk request was made; calls = %v", s.calls)
+	}
+	if !strings.HasPrefix(chunkPath, "/Builds/Org/o-TEST/Crab/default/ChunksV4/") {
+		t.Errorf("chunk request %q, want it under the manifest's tree in Epic's chunk directory", chunkPath)
+	}
+	// The signed token travels on the manifest request only, never onto the chunk URL.
+	for _, c := range s.calls {
+		if strings.Contains(c, "f_token") && !strings.HasSuffix(c, ".manifest") {
+			t.Errorf("signed token reached a non-manifest request: %q", c)
+		}
 	}
 }
 
@@ -727,7 +812,9 @@ func TestAcquireFetchesDecodesAndStagesEpicBuild(t *testing.T) {
 		"manifestLocation":  s.server.URL + "/manifest/build.bin",
 		"distributionPoint": s.server.URL + "/chunk/",
 	}}}
-	s.chunk = chunkBody
+	// Epic serves a chunk as a container with its own header and a zlib payload, not as
+	// the file bytes themselves.
+	s.chunk = epicChunkContainer([4]uint32{0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00}, chunkBody)
 	m := EpicManifestMeta{
 		DataVersion:   0,
 		FeatureLevel:  17,

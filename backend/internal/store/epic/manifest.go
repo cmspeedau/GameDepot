@@ -15,9 +15,11 @@ import (
 	"bytes"
 	"compress/zlib"
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"unicode/utf16"
 )
@@ -98,10 +100,104 @@ type EpicManifestFile struct {
 	FileSize int64
 }
 
+// EpicManifestChunk is one entry of the chunk data list, kept because the download URL is
+// built from more than the GUID: Epic names each chunk file after its 64-bit hash and its
+// GUID under a group directory, and skipping the list left nothing to build a URL from.
+type EpicManifestChunk struct {
+	// Guid is Epic's opaque 128-bit chunk identifier, four little-endian words.
+	Guid [4]uint32
+	// Hash is the 64-bit value Epic puts in the chunk file name.
+	Hash uint64
+	// GroupNum is derived from the GUID, not stored per chunk: crc32 of the four packed
+	// words, masked to 32 bits, modulo 100. legendary computes it the same way and reads
+	// it from the file only when an older manifest supplies it.
+	GroupNum uint32
+	// SecretGuid selects the encrypted chunk path from serialisation version 22 on.
+	SecretGuid [4]uint32
+}
+
 // EpicBinaryManifest is one decoded Epic build manifest.
 type EpicBinaryManifest struct {
-	Meta  EpicManifestMeta
-	Files []EpicManifestFile
+	Meta EpicManifestMeta
+	// Version is the manifest's serialisation version from the header. It picks the chunk
+	// directory (ChunksV2…V5) and the chunk file-name form, so it cannot be inferred from
+	// a section's own version byte.
+	Version uint32
+	Files   []EpicManifestFile
+	Chunks  []EpicManifestChunk
+
+	chunkByGuid map[[4]uint32]EpicManifestChunk
+}
+
+// Chunk looks one chunk up by GUID, the way the downloader needs it: the file manifest list
+// names chunks by GUID only, and the hash and group the URL is built from live in the chunk
+// data list.
+func (m *EpicBinaryManifest) Chunk(guid [4]uint32) (EpicManifestChunk, bool) {
+	c, ok := m.chunkByGuid[guid]
+	return c, ok
+}
+
+// ChunkPath builds the CDN-relative path for one chunk at this manifest's serialisation
+// version.
+//
+// Epic's layout, as legendary's ChunkInfo.path writes it:
+//
+//	<22:  {ChunksVn}/{group:02d}/{hash:016X}_{GUID upper hex}.chunk
+//	>=22: {ChunksVn}/{secret|plain}/{group:02d}/{hash_b64}_{guid_b64}.chunk
+//
+// The directory comes from the version, the hash is uppercase and fixed-width, and the GUID
+// is four upper-case words concatenated. A lowercase hex GUID under a two-character group
+// directory — which is what this project requested before — matches no Epic CDN path.
+func (m *EpicBinaryManifest) ChunkPath(c EpicManifestChunk) string {
+	dir := chunkDirName(m.Version)
+	group := fmt.Sprintf("%02d", c.GroupNum%100)
+	if m.Version >= 22 {
+		secret := "plain"
+		if c.SecretGuid != [4]uint32{} {
+			secret = base64.RawURLEncoding.EncodeToString(packEpicGuid(c.SecretGuid))
+		}
+		return dir + "/" + secret + "/" + group + "/" +
+			base64.RawURLEncoding.EncodeToString(packEpicHash(c.Hash)) + "_" +
+			base64.RawURLEncoding.EncodeToString(packEpicGuid(c.Guid)) + ".chunk"
+	}
+	return fmt.Sprintf("%s/%s/%016X_%08X%08X%08X%08X.chunk",
+		dir, group, c.Hash, c.Guid[0], c.Guid[1], c.Guid[2], c.Guid[3])
+}
+
+// chunkDirName is Epic's chunk tree name for a manifest serialisation version.
+func chunkDirName(version uint32) string {
+	switch {
+	case version >= 22:
+		return "ChunksV5"
+	case version >= 15:
+		return "ChunksV4"
+	case version >= 6:
+		return "ChunksV3"
+	case version >= 3:
+		return "ChunksV2"
+	default:
+		return "Chunks"
+	}
+}
+
+func packEpicGuid(guid [4]uint32) []byte {
+	out := make([]byte, 16)
+	for i, w := range guid {
+		binary.LittleEndian.PutUint32(out[i*4:], w)
+	}
+	return out
+}
+
+func packEpicHash(hash uint64) []byte {
+	out := make([]byte, 8)
+	binary.LittleEndian.PutUint64(out, hash)
+	return out
+}
+
+// epicGroupNum derives the chunk group directory from the GUID, exactly as Epic's writer
+// does: crc32 over the four packed little-endian words, masked to 32 bits, modulo 100.
+func epicGroupNum(guid [4]uint32) uint32 {
+	return crc32.ChecksumIEEE(packEpicGuid(guid)) % 100
 }
 
 // epicCursor walks a byte buffer with bounds checks. Every read is an error rather than a
@@ -284,7 +380,7 @@ func ParseEpicBinaryManifest(blob []byte) (*EpicBinaryManifest, error) {
 		data = out
 	}
 
-	m := &EpicBinaryManifest{}
+	m := &EpicBinaryManifest{Version: version}
 	if err := parseEpicBody(data, m, version); err != nil {
 		return nil, err
 	}
@@ -408,8 +504,19 @@ func parseEpicBody(data []byte, m *EpicBinaryManifest, version uint32) error {
 	if err != nil {
 		return fmt.Errorf("%w: chunk data list count: %w", ErrManifestTruncated, err)
 	}
-	if err := skipEpicChunks(cdl, chunkCount, version >= 22); err != nil {
+	chunks, err := readEpicChunks(cdl, chunkCount)
+	if err != nil {
 		return fmt.Errorf("%w: chunk data list: %w", ErrManifestTruncated, err)
+	}
+	if version >= 22 {
+		if err := readEpicChunkSecrets(cdl, chunks); err != nil {
+			return fmt.Errorf("%w: chunk data list secrets: %w", ErrManifestTruncated, err)
+		}
+	}
+	m.Chunks = chunks
+	m.chunkByGuid = make(map[[4]uint32]EpicManifestChunk, len(chunks))
+	for _, ch := range chunks {
+		m.chunkByGuid[ch.Guid] = ch
 	}
 	if cdl.pos != cdlEnd {
 		return fmt.Errorf("%w: chunk data list spans %d bytes, declared %d", ErrManifestStructure, cdlEnd-cdl.pos, cdlSize)
@@ -446,50 +553,94 @@ func parseEpicBody(data []byte, m *EpicBinaryManifest, version uint32) error {
 	return nil
 }
 
-// skipEpicChunks consumes one chunk-data-list body: version, count and the per-chunk
-// fields.
+// readEpicChunks consumes one chunk-data-list body and returns its entries.
 //
-// The fields are written in six separate passes over the whole list, not as one record per
-// chunk, so the widths are what matter: guid 16, hash 8, sha1 20, group 1, window 4 and
-// **file size 8** — a signed 64-bit value. Reading it as 32 bits leaves four bytes per
-// chunk unconsumed, which is how a real Satisfactory manifest failed with "chunk data list
-// spans 114900 bytes, declared 1637334" for 28725 chunks: 28725 × 4, exactly.
+// Epic writes this section as six sweeps — all GUIDs, then all hashes, then all SHA-1s, then
+// all group bytes, then all window sizes, then all file sizes — and legendary reads it in
+// exactly that order. Walking it one record at a time is indistinguishable only when the
+// list holds a single chunk, which is every fixture this project had until a live manifest
+// exposed both the order and the widths: the file size is a signed 64-bit value, and reading
+// it as 32 bits leaves four bytes unconsumed per chunk ("chunk data list spans 114900 bytes"
+// across 28725 chunks).
 //
-// versioned is the manifest's serialisation version, not the chunk list's own version byte;
-// Epic adds the secret GUID, compressed window and encryption tag per chunk from 22 on.
-func skipEpicChunks(c *epicCursor, count uint32, versioned bool) error {
+// The stored group byte is consumed but not used. Epic's writer derives the group directory
+// from the GUID, and legendary's property recomputes it on access, so the byte in the file is
+// not what lands in the download URL.
+func readEpicChunks(c *epicCursor, count uint32) ([]EpicManifestChunk, error) {
+	chunks := make([]EpicManifestChunk, count)
 	for i := uint32(0); i < count; i++ {
-		if _, err := c.read(16); err != nil { // GUID
-			return err
+		guid, err := readEpicGuid(c)
+		if err != nil {
+			return nil, fmt.Errorf("chunk %d guid: %w", i, err)
 		}
-		if _, err := c.read(8); err != nil { // hash
-			return err
+		chunks[i].Guid = guid
+		chunks[i].GroupNum = epicGroupNum(guid)
+	}
+	for i := uint32(0); i < count; i++ {
+		hash, err := c.u64()
+		if err != nil {
+			return nil, fmt.Errorf("chunk %d hash: %w", i, err)
 		}
-		if _, err := c.read(20); err != nil { // SHA-1
-			return err
+		chunks[i].Hash = hash
+	}
+	for i := uint32(0); i < count; i++ {
+		if _, err := c.read(20); err != nil { // SHA-1 of the uncompressed chunk
+			return nil, fmt.Errorf("chunk %d sha1: %w", i, err)
 		}
-		if _, err := c.read(1); err != nil { // group number
-			return err
+	}
+	for i := uint32(0); i < count; i++ {
+		if _, err := c.read(1); err != nil { // stored group byte, superseded
+			return nil, fmt.Errorf("chunk %d group: %w", i, err)
 		}
-		if _, err := c.read(4); err != nil { // window size, uncompressed
-			return err
+	}
+	for i := uint32(0); i < count; i++ {
+		if _, err := c.u32(); err != nil { // window size, uncompressed
+			return nil, fmt.Errorf("chunk %d window size: %w", i, err)
 		}
+	}
+	for i := uint32(0); i < count; i++ {
 		if _, err := c.read(8); err != nil { // file size, int64: the bytes to download
-			return err
+			return nil, fmt.Errorf("chunk %d file size: %w", i, err)
 		}
-		if versioned {
-			if _, err := c.read(16); err != nil { // secret GUID
-				return err
-			}
-			if _, err := c.read(4); err != nil { // compressed window size
-				return err
-			}
-			if _, err := c.read(16); err != nil { // encryption tag
-				return err
-			}
+	}
+	return chunks, nil
+}
+
+// readEpicChunkSecrets consumes the serialisation-version-22 tail: three more sweeps —
+// secret GUIDs, compressed window sizes and encryption tags. The secret GUID is kept
+// because it selects the chunk path's middle segment.
+func readEpicChunkSecrets(c *epicCursor, chunks []EpicManifestChunk) error {
+	for i := range chunks {
+		guid, err := readEpicGuid(c)
+		if err != nil {
+			return fmt.Errorf("chunk %d secret guid: %w", i, err)
+		}
+		chunks[i].SecretGuid = guid
+	}
+	for i := range chunks {
+		if _, err := c.u32(); err != nil { // compressed window size
+			return fmt.Errorf("chunk %d compressed window: %w", i, err)
+		}
+	}
+	for i := range chunks {
+		if _, err := c.read(16); err != nil { // encryption tag
+			return fmt.Errorf("chunk %d encryption tag: %w", i, err)
 		}
 	}
 	return nil
+}
+
+// readEpicGuid reads Epic's 128-bit chunk identifier as four little-endian words.
+func readEpicGuid(c *epicCursor) ([4]uint32, error) {
+	raw, err := c.read(16)
+	if err != nil {
+		return [4]uint32{}, err
+	}
+	var guid [4]uint32
+	for i := 0; i < 4; i++ {
+		guid[i] = binary.LittleEndian.Uint32(raw[i*4:])
+	}
+	return guid, nil
 }
 
 // parseEpicFiles reads one file-manifest-list body into the manifest's file list.

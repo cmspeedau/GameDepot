@@ -1082,10 +1082,12 @@ type AssetInfo struct {
 	Elements []assetElement `json:"elements"`
 
 	// manifestURLs is every URI the response offered, in Epic's order, after the query
-	// parameters that sign each one are appended. legendary tries each in turn, and so
-	// does fetchEpicManifest: a CDN host in that list can be unreachable while the next
-	// is not.
+	// parameters that sign each one are appended. legendary tries each in turn, because one
+	// CDN host can be unreachable while the next serves the same bytes.
 	manifestURLs []string
+	// manifestBases is the directory each of those URIs sits under. Epic serves a build's
+	// chunks from the same tree as its manifest, so these are the chunk mirrors.
+	manifestBases []string
 }
 
 // assetElement is a nested build entry in the older response shape.
@@ -1108,13 +1110,16 @@ type assetManifest struct {
 }
 
 // resolveManifestURLs collects every manifest URI the response offers, each with the query
-// parameters that sign it appended, and fills ManifestLocation when the older flat field is
-// absent.
+// parameters that sign it appended, fills ManifestLocation when the older flat field is
+// absent, and records the directory each URI sits under as a chunk mirror.
 //
-// The URIs are manifest mirrors, not chunk bases. legendary derives base_urls from them for
-// the same reason it retries the URIs — the same bytes served from several hosts — while
-// chunk hosts come from the build's own meta.chunkBaseUrls and, failing that, the manifest.
-// Feeding a manifest directory into the chunk bases would request chunks where they are not.
+// Epic serves a build's chunks from the same tree as its manifest: legendary's
+// get_cdn_urls returns those directories as base_urls, and its downloader requests
+// base_url + '/' + chunk.path. An earlier revision of this function concluded the opposite
+// from a failing test, but the failure was the test double serving the manifest at the same
+// path the chunks were requested from — an artifact of the fixture, not of Epic. A mirror
+// guess is only safe because decodeEpicChunk rejects anything that is not a chunk
+// container, so a wrong base falls through to the next instead of writing garbage.
 func (a *AssetInfo) resolveManifestURLs() {
 	candidates := make([]assetManifest, 0, len(a.Manifests))
 	candidates = append(candidates, a.Manifests...)
@@ -1125,6 +1130,14 @@ func (a *AssetInfo) resolveManifestURLs() {
 		uri := strings.TrimSpace(m.URI)
 		if uri == "" {
 			continue
+		}
+		// The directory each manifest URI sits under is where Epic keeps the build's
+		// chunks too: legendary's get_cdn_urls collects exactly these as base_urls and
+		// hands one to the downloader, which requests base_url + '/' + chunk.path.
+		if i := strings.LastIndex(uri, "/"); i > 0 {
+			if base := uri[:i]; !containsString(a.manifestBases, base) {
+				a.manifestBases = append(a.manifestBases, base)
+			}
 		}
 		if params := manifestQuery(m); params != "" {
 			if strings.Contains(uri, "?") {
@@ -1997,7 +2010,7 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 		if len(file.ChunkParts) == 0 {
 			continue // directories, links and empty entries carry no bytes
 		}
-		n, err := c.writeEpicFile(ctx, versionDir, file, bases)
+		n, err := c.writeEpicFile(ctx, versionDir, file, bases, parsed)
 		if err != nil {
 			return store.Result{}, err
 		}
@@ -2033,6 +2046,11 @@ func epicChunkBases(asset *AssetInfo) []string {
 			}
 		}
 		bases = append(bases, u)
+	}
+	// The manifest's own tree is where Epic puts a build's chunks, so it leads; the
+	// build element's meta and the older flat fields follow as alternates.
+	for _, u := range asset.manifestBases {
+		add(u)
 	}
 	for _, u := range asset.ChunkBaseDURLs {
 		add(u)
@@ -2131,50 +2149,69 @@ func (c *Client) fetchOneManifest(ctx context.Context, target string) ([]byte, e
 	return body, nil
 }
 
-// downloadEpicChunk fetches one content-addressed chunk, trying each CDN mirror and
-// both of Epic's chunk path layouts in turn.
-func (c *Client) downloadEpicChunk(ctx context.Context, bases []string, guid [4]uint32) ([]byte, error) {
-	normalized := strings.ToLower(fmt.Sprintf("%08x%08x%08x%08x", guid[0], guid[1], guid[2], guid[3]))
-	variants := []string{
-		"ChunksV4/" + normalized[:2] + "/" + normalized + ".chunk",
-		normalized + ".chunk",
+// downloadEpicChunk fetches one content-addressed chunk and returns its uncompressed bytes.
+//
+// The URL is not built from the GUID alone. Epic names each chunk file after the 64-bit hash
+// the chunk data list carries, under a two-digit group directory derived from the GUID, inside
+// a tree chosen by the manifest's serialisation version — so the chunk list has to be read,
+// not skipped, and a lowercase hex GUID under a two-character directory matches nothing on
+// Epic's CDN.
+func (c *Client) downloadEpicChunk(ctx context.Context, bases []string, m *EpicBinaryManifest,
+	guid [4]uint32) ([]byte, error) {
+
+	chunk, ok := m.Chunk(guid)
+	if !ok {
+		return nil, fmt.Errorf("epic: chunk %s is not in the build's chunk data list", guidHexUpper(guid))
 	}
+	path := m.ChunkPath(chunk)
+	var lastErr error
 	for _, base := range bases {
-		clean := strings.TrimRight(base, "/")
-		for _, variant := range variants {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, clean+"/"+variant, nil)
-			if err != nil {
-				return nil, fmt.Errorf("epic: chunk %x request failed: %w", guid, err)
-			}
-			req.Header.Set("Accept", "*/*")
-			req.Header.Set("Authorization", "Bearer "+c.tokens.AccessToken)
-			req.Header.Set("User-Agent", defaultUserAgent)
-			resp, err := c.cfg.HTTPClient.Do(req)
-			if err != nil {
-				continue // try the next mirror
-			}
-			if resp.StatusCode != http.StatusOK {
-				resp.Body.Close()
-				continue
-			}
-			data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-			resp.Body.Close()
-			if err != nil {
-				return nil, fmt.Errorf("epic: chunk %x unreadable: %w", guid, err)
-			}
-			return data, nil
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		clean := strings.TrimRight(base, "/")
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, clean+"/"+path, nil)
+		if err != nil {
+			return nil, fmt.Errorf("epic: chunk %s request failed: %w", guidHexUpper(guid), err)
+		}
+		req.Header.Set("Accept", "*/*")
+		req.Header.Set("Authorization", "Bearer "+c.tokens.AccessToken)
+		req.Header.Set("User-Agent", defaultUserAgent)
+		resp, err := c.cfg.HTTPClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue // try the next mirror
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("status %d", resp.StatusCode)
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, epicChunkMaxBytes*2))
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("epic: chunk %s unreadable: %w", guidHexUpper(guid), err)
+		}
+		decoded, err := decodeEpicChunk(data)
+		if err != nil {
+			// A body that is not a chunk container is not this mirror's answer; another
+			// may hold the real object, so it is remembered and the next is tried.
+			lastErr = err
+			continue
+		}
+		return decoded.Data, nil
 	}
-	return nil, fmt.Errorf("epic: no chunk mirror served chunk %s", normalized)
+	if lastErr != nil {
+		return nil, fmt.Errorf("epic: no chunk mirror served chunk %s: %w", guidHexUpper(guid), lastErr)
+	}
+	return nil, fmt.Errorf("epic: no chunk mirror served chunk %s", guidHexUpper(guid))
 }
 
 // writeEpicFile assembles one decoded file from its chunk extents and moves it into
 // the staging tree. The assembled bytes are verified against the declared file size and
 // the unix executable flag from the manifest before the file is put in place.
-func (c *Client) writeEpicFile(ctx context.Context, root string, file EpicManifestFile, bases []string) (int64, error) {
+func (c *Client) writeEpicFile(ctx context.Context, root string, file EpicManifestFile,
+	bases []string, m *EpicBinaryManifest) (int64, error) {
 	if len(file.ChunkParts) == 0 {
 		return 0, nil
 	}
@@ -2183,12 +2220,13 @@ func (c *Client) writeEpicFile(ctx context.Context, root string, file EpicManife
 	}
 	data := make([]byte, file.FileSize)
 	for _, part := range file.ChunkParts {
-		chunk, err := c.downloadEpicChunk(ctx, bases, part.Guid)
+		chunk, err := c.downloadEpicChunk(ctx, bases, m, part.Guid)
 		if err != nil {
 			return 0, fmt.Errorf("epic: %s: %w", file.Path, err)
 		}
 		if int64(len(chunk)) > int64(part.Size) {
-			return 0, fmt.Errorf("epic: %s: chunk %x is %d bytes, manifest declared %d", file.Path, part.Guid, len(chunk), part.Size)
+			return 0, fmt.Errorf("epic: %s: chunk %s is %d bytes, manifest declared %d",
+				file.Path, guidHexUpper(part.Guid), len(chunk), part.Size)
 		}
 		if int64(part.FileOffset)+int64(part.Size) > int64(file.FileSize) {
 			return 0, fmt.Errorf("epic: %s: chunk at offset %d exceeds file size %d", file.Path, part.FileOffset, file.FileSize)
