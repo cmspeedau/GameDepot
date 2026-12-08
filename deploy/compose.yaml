@@ -1,6 +1,12 @@
 services:
   db:
     image: postgres:16
+    # unless-stopped, not always: a deliberate `compose stop` stays stopped across a
+    # daemon restart, while a host sleep or boot brings the stack back on its own.
+    # Without this the whole project sits Exited(0) after the laptop wakes, which reads
+    # exactly like a broken build — and on 2026-12-08 it cost a 6.4 GB Epic ingest that
+    # nobody had stopped.
+    restart: unless-stopped
     environment:
       POSTGRES_USER: gamedepot
       POSTGRES_PASSWORD: gamedepot
@@ -17,6 +23,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+    restart: unless-stopped
     ports:
       - "4000:4000"
     environment:
