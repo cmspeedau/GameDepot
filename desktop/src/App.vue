@@ -41,6 +41,15 @@ type SyncSummary =
   | { kind: "conflict"; serverSeq: number; serverContentHash: string; localContentHash: string };
 
 const serverUrl = ref("");
+// The whole settings object is kept, not just the server URL. settings_set takes the full
+// struct and Settings deserializes missing fields with serde(default), so sending one
+// field silently reset the others to their defaults — saving the server URL used to wipe
+// the install directory, theme and concurrency without warning.
+const downloadDir = ref("");
+const concurrency = ref(4);
+const runnerChoice = ref("");
+const runnerOptions = ref<{ kind: string; version: string; path: string; source: string }[]>([]);
+const umuPath = ref<string | null>(null);
 const status = ref("Checking...");
 const me = ref<Me | null>(null);
 const library = ref<LibraryItem[]>([]);
@@ -116,8 +125,31 @@ async function refresh() {
 }
 
 async function saveServer() {
-  await invoke("settings_set", { settings: { serverUrl: serverUrl.value } });
+  // Every field, always: a partial payload resets what the user did not touch.
+  await invoke("settings_set", {
+    settings: {
+      serverUrl: serverUrl.value,
+      downloadDir: downloadDir.value,
+      concurrency: concurrency.value,
+      theme: "dark",
+      runner: runnerChoice.value,
+    },
+  });
   await refresh();
+}
+
+async function loadRunners() {
+  try {
+    const r = await invoke<{ umu: string | null; builds: typeof runnerOptions.value }>(
+      "runner_discover",
+    );
+    runnerOptions.value = r.builds;
+    umuPath.value = r.umu;
+  } catch {
+    // Discovery failing is not an error the user can act on; the picker is simply empty
+    // and launch falls back to automatic selection.
+    runnerOptions.value = [];
+  }
 }
 
 async function startPair() {
@@ -255,8 +287,18 @@ async function syncNow() {
 }
 
 onMounted(async () => {
-  const s = await invoke<{ serverUrl: string }>("settings_get");
+  const s = await invoke<{
+    serverUrl: string;
+    downloadDir: string;
+    concurrency: number;
+    theme: string;
+    runner: string;
+  }>("settings_get");
   serverUrl.value = s.serverUrl;
+  downloadDir.value = s.downloadDir;
+  concurrency.value = s.concurrency;
+  runnerChoice.value = s.runner ?? "";
+  await loadRunners();
   await refresh();
 });
 </script>
@@ -384,6 +426,22 @@ onMounted(async () => {
             <p>Signed in as {{ me.username }}</p>
             <button class="btn-ghost" @click="signOut">Sign out</button>
           </div>
+
+          <h3 style="margin:16px 0 6px;color:var(--text-strong);font-size:14px;">This device</h3>
+          <label class="text-sm text-zinc-400">Install location</label>
+          <input v-model="downloadDir" class="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-2" />
+          <label class="text-sm text-zinc-400">Runner for Windows games</label>
+          <select v-model="runnerChoice" class="w-full rounded border border-neutral-700 bg-neutral-900 px-3 py-2">
+            <option value="">Automatic — {{ runnerOptions[0]?.version ?? 'none found' }}</option>
+            <option v-for="b in runnerOptions" :key="b.path" :value="b.version">{{ b.version }}</option>
+          </select>
+          <p class="text-xs text-zinc-500">
+            {{ umuPath ? `umu-run: ${umuPath}` : "umu-run not found — Windows games may not launch" }}
+            <template v-if="!runnerOptions.length"> · no Proton builds discovered</template>
+          </p>
+          <label class="text-sm text-zinc-400">Parallel downloads</label>
+          <input v-model.number="concurrency" type="number" min="1" max="16" class="w-24 rounded border border-neutral-700 bg-neutral-900 px-3 py-2" />
+          <button class="btn-primary" @click="saveServer" :disabled="busy">Save settings</button>
           <p v-if="error" style="color:var(--gd-danger)" class="text-sm mt-2">{{ error }}</p>
 
           <h3 style="margin:16px 0 6px;color:var(--text-strong);font-size:14px;">Cloud saves</h3>
