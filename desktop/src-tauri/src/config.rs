@@ -19,8 +19,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let download_dir = dirs::download_dir()
-            .or_else(dirs::home_dir)
+        // The home directory, not the XDG download directory: installs are a library the
+        // user browses and a runner executes, not files that get filed away and forgotten,
+        // and ~/Downloads is the first thing a cleaner deletes. Decided 2026-12-08.
+        let download_dir = dirs::home_dir()
             .map(|h| h.join("GameDepot"))
             .unwrap_or_else(|| PathBuf::from("GameDepot"));
         Settings {
@@ -89,6 +91,27 @@ mod tests {
         let back = load(&path);
         assert_eq!(s, back);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The default install root is `~/GameDepot`. It used to be `~/Downloads/GameDepot`,
+    /// because the code asked for the download directory first — a place users clear and
+    /// cleaners delete, holding the library a runner executes from.
+    #[test]
+    fn defaults_to_home_not_downloads() {
+        let s = Settings::default();
+        let home = dirs::home_dir().expect("no home directory in this test environment");
+        assert_eq!(
+            s.download_dir,
+            home.join("GameDepot"),
+            "installs must live under the home directory"
+        );
+        if let Some(downloads) = dirs::download_dir() {
+            assert!(
+                !s.download_dir.starts_with(&downloads),
+                "the library must not default inside {:?}",
+                downloads
+            );
+        }
     }
 
     #[test]
