@@ -192,8 +192,13 @@ impl Store {
     }
 
     pub fn mark_file_done(&self, version_id: &str, path: &str) -> Result<(), StoreError> {
+        // An upsert, not an UPDATE: a bare UPDATE on a missing row reports success having
+        // changed nothing, which is how a mark can silently never appear. prepare_version
+        // normally inserts the rows first, but "normally" is not a guarantee the caller
+        // can see, and mark_object_done already upserts for the same reason.
         self.c()?.execute(
-            "UPDATE file_state SET done=1 WHERE version_id=?1 AND path=?2",
+            "INSERT INTO file_state(version_id, path, sha256, done) VALUES (?1,?2,'',1)
+             ON CONFLICT(version_id, path) DO UPDATE SET done=1",
             params![version_id, path],
         )?;
         Ok(())
@@ -219,6 +224,21 @@ impl Store {
         let guard = self.c()?;
         let mut stmt = guard
             .prepare("SELECT sha256 FROM object_state WHERE version_id=?1 AND done=1")?;
+        let rows = stmt.query_map(params![version_id], |r| r.get::<_, String>(0))?;
+        let mut out = HashSet::new();
+        for r in rows {
+            out.insert(r?);
+        }
+        Ok(out)
+    }
+
+    /// Files marked assembled for this version. Paired with an existence check by
+    /// `assemble_from_cache`, this is what lets a retry skip work instead of re-hashing
+    /// the whole tree; on its own it proves only that a past run finished the file, which
+    /// is why the caller must still look at the disk.
+    pub fn done_files(&self, version_id: &str) -> Result<HashSet<String>, StoreError> {
+        let guard = self.c()?;
+        let mut stmt = guard.prepare("SELECT path FROM file_state WHERE version_id=?1 AND done=1")?;
         let rows = stmt.query_map(params![version_id], |r| r.get::<_, String>(0))?;
         let mut out = HashSet::new();
         for r in rows {
@@ -441,6 +461,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, "sha-1");
+    }
+
+    /// A mark on a path `prepare_version` never registered still records. The first
+    /// version of this function was a bare `UPDATE`, which reports success having changed
+    /// zero rows — so a caller that forgot to register the file list got a completion
+    /// table that silently stayed empty, and the assembly gate fell back to re-hashing
+    /// everything with no error anywhere.
+    #[test]
+    fn marking_an_unregistered_file_records_it() {
+        let s = Store::in_memory().unwrap();
+        s.prepare_version("v1", "g1", "d1", "/dest", &[], &[]).unwrap();
+        s.mark_file_done("v1", "never-registered.txt").unwrap();
+        assert!(
+            s.done_files("v1").unwrap().contains("never-registered.txt"),
+            "mark_file_done must not be a silent no-op"
+        );
     }
 
     /// A new version digest means different bytes, so an install that was complete is no

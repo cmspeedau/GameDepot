@@ -170,6 +170,18 @@ pub async fn ensure_objects(
 }
 
 /// Assemble every file from the cache into `dest`, then record completion.
+///
+/// `file_state` is the gate: a file marked done for this version, still present, and still
+/// the declared size is neither re-assembled nor re-hashed. Without that, every retry of an
+/// interrupted install re-reads the whole tree — 30 GB on a large Epic title — to conclude
+/// nothing changed.
+///
+/// **What this trades away is content verification.** `install_release` would re-hash a
+/// present file and rewrite it if the digest differed; a trusted file is accepted on its
+/// mark, so silent corruption of the same length is not caught here. That is the deliberate
+/// cost of the gate, and the test below pins it rather than leaving it implicit: the size
+/// check catches deletion and truncation, which are the failures a retry actually meets,
+/// while in-place bit rot is the depot integrity pass's job, not an installer's.
 pub fn assemble_from_cache(
     manifest: &Manifest,
     dest: &std::path::Path,
@@ -178,10 +190,26 @@ pub fn assemble_from_cache(
     version_id: &str,
 ) -> Result<InstallReport, DownloadError> {
     let mut reader = |sha: &str| cache.get(sha).map_err(|e| e.to_string());
-    let report = install::install_release(manifest, dest, &manifest.files, &mut reader)?;
+    let done = store.done_files(version_id)?;
+    let mut pending = Vec::new();
+    let mut trusted: Vec<String> = Vec::new();
     for f in &manifest.files {
+        if done.contains(&f.path) {
+            if let Ok(target) = install::join_safe(dest, &f.path) {
+                if std::fs::metadata(&target).map(|m| m.len() == f.size).unwrap_or(false) {
+                    trusted.push(f.path.clone());
+                    continue;
+                }
+            }
+        }
+        pending.push(f.clone());
+    }
+
+    let mut report = install::install_release(manifest, dest, &pending, &mut reader)?;
+    for f in &pending {
         store.mark_file_done(version_id, &f.path)?;
     }
+    report.skipped.extend(trusted);
     store.mark_complete(version_id)?;
     Ok(report)
 }
@@ -236,6 +264,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// The gate in `assemble_from_cache`: a file marked done and still on disk is neither
+    /// re-assembled nor re-hashed, and one whose bytes have gone is assembled again.
+    ///
+    /// Asserted through the cache rather than a call counter — after emptying the cache, an
+    /// assembly that succeeds proves nothing was re-read. That is the whole point on a large
+    /// Epic title, where re-reading the tree to discover it is unchanged costs 30 GB.
+    #[tokio::test]
+    async fn a_trusted_file_is_not_reassembled_and_a_missing_one_is() {
+        let depot = fixture();
+        let objs: Vec<String> =
+            crate::depot::referenced_objects(&depot.manifest, &depot.manifest.files);
+        let mut data = HashMap::new();
+        for o in &objs {
+            data.insert(o.clone(), depot.read_object(o).unwrap());
+        }
+        let cache = Arc::new(Cache::new(tempdir("gate")));
+        let store = Store::in_memory().unwrap();
+        // The file list is registered as production does, so the marks have rows to
+        // update; passing an empty list here once made mark_file_done a silent no-op and
+        // hid the gate entirely.
+        let file_rows: Vec<(String, String)> = depot
+            .manifest
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.sha256.clone()))
+            .collect();
+        store
+            .prepare_version("v1", "g1", "d1", "/dest", &objs, &file_rows)
+            .unwrap();
+        let src = Arc::new(FakeSource {
+            data,
+            fail_first: Mutex::new(HashMap::new()),
+            calls: Mutex::new(HashMap::new()),
+        });
+        ensure_objects(
+            &depot.manifest,
+            &objs,
+            src.clone(),
+            cache.clone(),
+            &store,
+            "v1",
+            4,
+            Arc::new(RecordingSleeper(Mutex::new(vec![]))),
+            3,
+        )
+        .await
+        .unwrap();
+
+        let dest = tempdir("gate-dest");
+        let first = assemble_from_cache(&depot.manifest, &dest, &cache, &store, "v1").unwrap();
+        assert_eq!(first.files.len(), 2, "the first assembly writes both files");
+
+        // Nothing changed: both files are marked done and present, so assembly is a no-op.
+        let again = assemble_from_cache(&depot.manifest, &dest, &cache, &store, "v1").unwrap();
+        assert!(again.files.is_empty(), "nothing should be re-assembled");
+        assert_eq!(again.skipped.len(), 2);
+
+        // Delete one file. The mark says a past run finished it; the disk says otherwise,
+        // so it must be assembled again while its untouched sibling is still skipped.
+        std::fs::remove_file(dest.join("a.txt")).unwrap();
+        let repaired = assemble_from_cache(&depot.manifest, &dest, &cache, &store, "v1").unwrap();
+        assert_eq!(repaired.files, vec!["a.txt".to_string()]);
+        assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"hello world");
+
+        // A truncated file fails the size check and is rebuilt.
+        std::fs::write(dest.join("a.txt"), b"hello").unwrap();
+        let fixed = assemble_from_cache(&depot.manifest, &dest, &cache, &store, "v1").unwrap();
+        assert_eq!(fixed.files, vec!["a.txt".to_string()], "a short file is not the file");
+        assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"hello world");
+
+        // The trade the gate makes, written down as an assertion rather than a comment:
+        // corruption that keeps the length is NOT caught, because the mark is trusted and
+        // the bytes are never hashed. Without the gate install_release would re-hash, find
+        // the digest wrong and rewrite — so this is the one behaviour that distinguishes
+        // the two, and it is the cost of not re-reading 30 GB on every retry.
+        std::fs::write(dest.join("a.txt"), b"HELLO WORLD").unwrap();
+        let trusted = assemble_from_cache(&depot.manifest, &dest, &cache, &store, "v1").unwrap();
+        assert!(
+            trusted.files.is_empty(),
+            "the gate is not active: a same-length file should be trusted, not re-hashed"
+        );
+        assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"HELLO WORLD");
+
+        // With the cache gone, a trusted tree still assembles: proof the marks are used
+        // rather than the objects being re-read.
+        std::fs::remove_dir_all(&cache.dir).unwrap();
+        let cold = assemble_from_cache(&depot.manifest, &dest, &cache, &store, "v1").unwrap();
+        assert!(cold.files.is_empty(), "an empty cache must not be needed");
+        assert_eq!(cold.skipped.len(), 2);
+
+        std::fs::remove_dir_all(&dest).ok();
     }
 
     #[tokio::test]
