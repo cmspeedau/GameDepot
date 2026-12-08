@@ -109,7 +109,39 @@ pub fn discover_proton_builds() -> Vec<RunnerBuild> {
             });
         }
     }
+    // Sorted, because read_dir returns filesystem order. Without this, the runner a game
+    // launches under depends on directory layout: on a box holding GE-Proton11,
+    // Proton-CachyOS and UMU-Proton, an arbitrary one wins — silently, and differently on
+    // every machine.
+    sort_builds(&mut out);
     out
+}
+
+/// Order builds so that "the first one" means the same thing on every machine.
+fn sort_builds(builds: &mut [RunnerBuild]) {
+    builds.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.version.cmp(&b.version)));
+}
+
+/// Pick the build a launch should use: the one the operator named, or the first in the
+/// deterministic order when they named nothing.
+///
+/// An exact name or path wins; a substring is the fallback, because the name shown in
+/// Steam's picker and the directory on disk are not always the same string. A preference
+/// that matches nothing returns None rather than the first build, so the caller can say so
+/// instead of quietly running under a Proton the user never chose.
+pub fn select_build<'a>(builds: &'a [RunnerBuild], preference: &str) -> Option<&'a RunnerBuild> {
+    let want = preference.trim();
+    if want.is_empty() {
+        return builds.first();
+    }
+    let w = want.to_lowercase();
+    if let Some(exact) = builds
+        .iter()
+        .find(|b| b.version.to_lowercase() == w || b.path.to_string_lossy().to_lowercase() == w)
+    {
+        return Some(exact);
+    }
+    builds.iter().find(|b| b.version.to_lowercase().contains(&w))
 }
 
 /// All discovered runners (umu presence is reported separately).
@@ -263,5 +295,75 @@ mod tests {
     fn discover_does_not_panic() {
         let (umu, builds) = discover();
         let _ = (umu, builds);
+    }
+
+    fn build(version: &str) -> RunnerBuild {
+        RunnerBuild {
+            kind: "proton".to_string(),
+            version: version.to_string(),
+            path: PathBuf::from(format!("/steam/compatibilitytools.d/{version}")),
+            source: "discovered".to_string(),
+        }
+    }
+
+    /// The three builds a real box was found holding, in the order read_dir returned them.
+    fn three_builds() -> Vec<RunnerBuild> {
+        vec![build("GE-Proton11-11"), build("Proton-CachyOS Latest"), build("UMU-Proton-10.0-4")]
+    }
+
+    /// read_dir hands back filesystem order, so discovery must sort before anything picks
+    /// "the first one". Asserted on a deliberately unsorted input, because an input that
+    /// happens to arrive in order cannot tell the two implementations apart — and chosen so
+    /// that reversing it is not accidentally the sorted answer.
+    #[test]
+    fn discovery_order_does_not_decide_the_runner() {
+        let mut builds = vec![
+            build("Proton-CachyOS Latest"),
+            build("UMU-Proton-10.0-4"),
+            build("GE-Proton11-11"),
+        ];
+        sort_builds(&mut builds);
+        assert_eq!(
+            builds.iter().map(|b| b.version.as_str()).collect::<Vec<_>>(),
+            vec!["GE-Proton11-11", "Proton-CachyOS Latest", "UMU-Proton-10.0-4"]
+        );
+        assert_eq!(select_build(&builds, "").unwrap().version, "GE-Proton11-11");
+    }
+
+    #[test]
+    fn selection_is_deterministic_and_honours_the_preference() {
+        let builds = three_builds();
+
+        // No preference: the first in the sorted order, not filesystem order.
+        assert_eq!(
+            select_build(&builds, "").unwrap().version,
+            "GE-Proton11-11",
+            "an empty preference must be stable across machines"
+        );
+
+        // The operator's own choice wins by exact name, including a name with spaces.
+        assert_eq!(
+            select_build(&builds, "Proton-CachyOS Latest")
+                .unwrap()
+                .version,
+            "Proton-CachyOS Latest"
+        );
+
+        // By path, and by a substring, since Steam's label and the directory differ.
+        assert_eq!(
+            select_build(&builds, "/steam/compatibilitytools.d/UMU-Proton-10.0-4")
+                .unwrap()
+                .version,
+            "UMU-Proton-10.0-4"
+        );
+        assert_eq!(
+            select_build(&builds, "cachyos").unwrap().version,
+            "Proton-CachyOS Latest"
+        );
+
+        // A named build that is gone returns None rather than some other build: launching
+        // under an unchosen Proton is worse than refusing and saying what exists.
+        assert!(select_build(&builds, "Proton-9").is_none());
+        assert!(select_build(&[], "anything").is_none());
     }
 }

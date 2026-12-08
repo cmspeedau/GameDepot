@@ -150,10 +150,33 @@ pub async fn launch_installed(
 
     let profile = state.client()?.recipe(&game_id).await.map_err(e)?.profile;
     let prefix = prefix::prefix_path(&game_id, "default").map_err(e)?;
-    let proton = runner::discover_proton_builds()
-        .into_iter()
-        .next()
-        .map(|build| build.path);
+    // The operator's chosen build, not whichever read_dir happened to return first. A
+    // named runner that is no longer installed is an error that lists what IS installed:
+    // falling back silently is how a game ends up running under a Proton nobody picked,
+    // and the resulting bug report is uninterpretable.
+    let builds = runner::discover_proton_builds();
+    let preference = state.settings().runner.clone();
+    let proton = if preference.trim().is_empty() {
+        builds.first().map(|b| b.path.clone())
+    } else {
+        match runner::select_build(&builds, &preference) {
+            Some(build) => Some(build.path.clone()),
+            None => {
+                let found = if builds.is_empty() {
+                    "none".to_string()
+                } else {
+                    builds
+                        .iter()
+                        .map(|b| b.version.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                return Err(format!(
+                    "the configured runner \"{preference}\" is not installed on this device; found: {found}"
+                ));
+            }
+        }
+    };
 
     let spec = crate::launch::recipe_launch_spec(
         &profile,

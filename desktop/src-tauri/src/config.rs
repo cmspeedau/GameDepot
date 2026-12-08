@@ -15,6 +15,11 @@ pub struct Settings {
     pub concurrency: usize,
     /// `dark` or `light`.
     pub theme: String,
+    /// The Proton/GE build this device launches Windows games with, by directory name or
+    /// path. Empty means "the first one discovery found", which is deliberately not a
+    /// guess the user has to live with silently: the settings screen shows what is
+    /// installed and lets them pick.
+    pub runner: String,
 }
 
 impl Default for Settings {
@@ -30,6 +35,7 @@ impl Default for Settings {
             download_dir,
             concurrency: 4,
             theme: "dark".to_string(),
+            runner: String::new(),
         }
     }
 }
@@ -86,6 +92,7 @@ mod tests {
             download_dir: PathBuf::from("/library"),
             concurrency: 8,
             theme: "light".into(),
+            runner: "Proton-CachyOS Latest".into(),
         };
         save(&path, &s).unwrap();
         let back = load(&path);
@@ -96,6 +103,21 @@ mod tests {
     /// The default install root is `~/GameDepot`. It used to be `~/Downloads/GameDepot`,
     /// because the code asked for the download directory first — a place users clear and
     /// cleaners delete, holding the library a runner executes from.
+    /// `#[serde(default)]` is what makes a partial settings payload destructive: an omitted
+    /// field is not left alone, it is replaced by its default. The settings screen used to
+    /// send `{serverUrl}` alone, so saving the server URL reset the install directory,
+    /// concurrency, theme and runner with no error anywhere. Pinned here so any caller that
+    /// tempts the same mistake reads it as a documented hazard rather than a surprise.
+    #[test]
+    fn a_partial_payload_resets_the_fields_it_omits() {
+        let s: Settings = serde_json::from_str(r#"{"serverUrl":"http://h:4000"}"#).unwrap();
+        assert_eq!(s.server_url, "http://h:4000");
+        assert_eq!(s.concurrency, Settings::default().concurrency);
+        assert_eq!(s.theme, Settings::default().theme);
+        assert_eq!(s.runner, "");
+        assert_eq!(s.download_dir, Settings::default().download_dir);
+    }
+
     #[test]
     fn defaults_to_home_not_downloads() {
         let s = Settings::default();
