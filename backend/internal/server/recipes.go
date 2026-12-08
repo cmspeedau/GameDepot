@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -49,6 +50,12 @@ func (s *Server) handleGameRecipe(c *gin.Context) {
 	// recipes written before the empty-collection fix still carry "args": null in the
 	// database, and a client cannot decode that.
 	profile := profileForResponse(recipe.Profile)
+	// The runner id is what the device reported rather than what someone typed, whenever
+	// the recipe does not already state one. A recipe that names a runner keeps it: an
+	// operator's decision outranks one machine's inventory.
+	if id := s.autoRunnerID(c); id != "" {
+		profile = withRunnerID(profile, id)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"id":     uuid.UUID(recipe.ID.Bytes).String(),
 		"gameId": uuid.UUID(recipe.GameID.Bytes).String(),
@@ -181,6 +188,123 @@ func parseRunnerProfile(raw string) (RunnerProfile, error) {
 		return RunnerProfile{}, fmt.Errorf("storeClient required for store_client")
 	}
 	return p, nil
+}
+
+// handleReportRunners records which runner software the calling device has, and which of
+// them it picked.
+//
+// This is what makes the recipe's runner id a fact instead of a guess. The field used to be
+// a string an operator typed into a form with no way to know whether that build existed
+// anywhere; a device that has GE-Proton11, a CachyOS build and UMU-Proton can run the same
+// title under any of them, and the choice changes the result. The report replaces the
+// device's rows, so a removed runner cannot linger as a suggestion.
+//
+// It does not change what the device launches with — the client picks from its own
+// discovery and its own setting — it only tells the instance what is there.
+func (s *Server) handleReportRunners(c *gin.Context) {
+	client := c.MustGet("client").(db.Client)
+	var body struct {
+		Chosen string `json:"chosen"`
+		Umu    string `json:"umu"`
+		Builds []struct {
+			Kind    string `json:"kind"`
+			Version string `json:"version"`
+			Path    string `json:"path"`
+		} `json:"builds"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"code": "bad_request", "message": "invalid body"}})
+		return
+	}
+	ctx := c.Request.Context()
+	if err := s.db.DeleteClientRunners(ctx, client.ID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "report failed"}})
+		return
+	}
+	count := 0
+	if umu := strings.TrimSpace(body.Umu); umu != "" {
+		if err := s.db.InsertClientRunner(ctx, db.InsertClientRunnerParams{
+			ClientID: client.ID, Kind: "umu", Version: "umu-run", Path: umu,
+			Chosen: false,
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "report failed"}})
+			return
+		}
+		count++
+	}
+	chosen := strings.TrimSpace(body.Chosen)
+	for _, b := range body.Builds {
+		version := strings.TrimSpace(b.Version)
+		kind := strings.TrimSpace(b.Kind)
+		if version == "" || kind == "" {
+			continue
+		}
+		if err := s.db.InsertClientRunner(ctx, db.InsertClientRunnerParams{
+			ClientID: client.ID, Kind: kind, Version: version,
+			Path:   strings.TrimSpace(b.Path),
+			Chosen: version == chosen,
+		}); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "internal", "message": "report failed"}})
+			return
+		}
+		count++
+	}
+	c.JSON(http.StatusOK, gin.H{"reported": count})
+}
+
+// autoRunnerID is what the requesting device reported, or "" if it has reported nothing.
+// Whether that value may be used is decided in one place — withRunnerID, which refuses to
+// overwrite a stored one — because a precedence rule enforced in two places cannot be
+// tested: removing either half still passes.
+func (s *Server) autoRunnerID(c *gin.Context) string {
+	value, ok := c.Get("client")
+	if !ok {
+		return ""
+	}
+	client, ok := value.(db.Client)
+	if !ok {
+		return ""
+	}
+	return s.reportedRunnerID(c.Request.Context(), client.ID)
+}
+
+// withRunnerID sets the one field on an already-rendered profile, and is where the
+// precedence lives: a recipe that already names a runner was set deliberately, and an
+// operator outranks one machine's inventory. A profile that does not parse is passed
+// through unchanged — a recipe the server cannot read is still served rather than turned
+// into a 500.
+func withRunnerID(raw json.RawMessage, id string) json.RawMessage {
+	if id == "" {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return raw
+	}
+	if v, ok := m["runnerId"].(string); ok && strings.TrimSpace(v) != "" {
+		return raw
+	}
+	m["runnerId"] = id
+	out, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// reportedRunnerID is the runner id the instance can state as fact for this device: what
+// the device itself reported, preferring the build it chose. An empty string means nothing
+// has ever been reported, which the dashboard renders as a blank field ready for someone
+// to fill in rather than as a value it invented.
+func (s *Server) reportedRunnerID(ctx context.Context, clientID pgtype.UUID) string {
+	if !clientID.Valid {
+		return ""
+	}
+	row, err := s.db.GetClientRunnerPreference(ctx, clientID)
+	if err != nil {
+		return ""
+	}
+	return row.Version
 }
 
 // handleSaveRunnerRecipe creates or updates the recipe for a game (game-wide,

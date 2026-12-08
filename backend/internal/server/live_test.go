@@ -1042,3 +1042,140 @@ func TestLiveLaunchArgumentsRoundTripAsAnArray(t *testing.T) {
 		t.Errorf("want an empty JSON array, got %s", blob)
 	}
 }
+
+// TestLiveDeviceRunnerReportFillsTheRecipe checks the half of the runner story that only
+// exists once a device has talked to the instance. The recipe's runner id used to be a
+// string an operator typed with no way to know the build exists; now a device reports what
+// it has and the recipe shows it, unless someone has already named one deliberately — and
+// that precedence is the part worth testing, because getting it backwards either ignores
+// the operator or freezes a single machine's inventory into every recipe.
+//
+// Run with GAMEDEPOT_LIVE_DB=1 and DATABASE_URL at a MIGRATED THROWAWAY database that has
+// migration 00012 applied.
+func TestLiveDeviceRunnerReportFillsTheRecipe(t *testing.T) {
+	if os.Getenv("GAMEDEPOT_LIVE_DB") != "1" {
+		t.Skip("set GAMEDEPOT_LIVE_DB=1 and DATABASE_URL to check against a real database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+
+	token := "probe-token-" + uuid.NewString()
+	userID, clientID := uuid.New(), uuid.New()
+	autoGame, typedGame := uuid.New(), uuid.New()
+
+	defer func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM runner_recipes WHERE game_id = ANY($1::uuid[])`, []uuid.UUID{autoGame, typedGame})
+		_, _ = pool.Exec(ctx, `DELETE FROM games WHERE id = ANY($1::uuid[])`, []uuid.UUID{autoGame, typedGame})
+		_, _ = pool.Exec(ctx, `DELETE FROM clients WHERE id = $1`, clientID)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	}()
+
+	must := func(sql string, args ...any) {
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	must(`INSERT INTO users (id, username, display_name, password_hash) VALUES ($1,$2,$2,'x')`,
+		userID, "runner-probe-"+userID.String()[:8])
+	must(`INSERT INTO clients (id, user_id, name, platform, token_hash, scopes)
+	      VALUES ($1,$2,'desktop','linux',$3,'{library:read}')`,
+		clientID, userID, auth.TokenHash(token))
+	for _, id := range []uuid.UUID{autoGame, typedGame} {
+		must(`INSERT INTO games (id, slug, name) VALUES ($1,$2,$2)`, id, "runner-probe-"+id.String()[:8])
+	}
+	must(`INSERT INTO runner_recipes (id, game_id, profile, source)
+	      VALUES ($1,$2,'{"runner":"umu","args":[],"env":{}}','curated')`, uuid.New(), autoGame)
+	must(`INSERT INTO runner_recipes (id, game_id, profile, source)
+	      VALUES ($1,$2,'{"runner":"umu","runnerId":"typed-by-operator","args":[],"env":{}}','curated')`,
+		uuid.New(), typedGame)
+
+	handler := New(testConfig(), pool).Handler()
+
+	report, _ := json.Marshal(map[string]any{
+		"umu":    "/usr/bin/umu-run",
+		"chosen": "Proton-CachyOS Latest",
+		"builds": []map[string]string{
+			{"kind": "proton", "version": "GE-Proton11-11", "path": "/steam/GE-Proton11-11"},
+			{"kind": "proton", "version": "Proton-CachyOS Latest", "path": "/steam/Proton-CachyOS Latest"},
+		},
+	})
+	post := func(path string, body []byte, bearer bool) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		var req *http.Request
+		if len(body) > 0 {
+			req = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+		} else {
+			req = httptest.NewRequest(http.MethodGet, path, nil)
+		}
+		if bearer {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	w := post("/api/v1/device/runners", report, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("report: %d %s", w.Code, w.Body.String())
+	}
+	var reported struct {
+		Reported int `json:"reported"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &reported); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	if reported.Reported != 3 {
+		t.Errorf("reported = %d, want 3 (two proton builds plus umu-run)", reported.Reported)
+	}
+
+	recipe := func(gameID uuid.UUID) map[string]any {
+		w := post("/api/v1/games/"+gameID.String()+"/recipe", nil, true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("recipe %s: %d %s", gameID, w.Code, w.Body.String())
+		}
+		var out struct {
+			Profile map[string]any `json:"profile"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode recipe: %v", err)
+		}
+		return out.Profile
+	}
+
+	if got := recipe(autoGame)["runnerId"]; got != "Proton-CachyOS Latest" {
+		t.Errorf("unspecified recipe got runnerId %v, want the build the device chose", got)
+	}
+	if got := recipe(typedGame)["runnerId"]; got != "typed-by-operator" {
+		t.Errorf("an operator's explicit runnerId was overwritten by a device report: %v", got)
+	}
+
+	// A second report replaces the first rather than accumulating, so a runner the device
+	// no longer has cannot survive as a suggestion.
+	report2, _ := json.Marshal(map[string]any{
+		"chosen": "UMU-Proton-10.0-4",
+		"builds": []map[string]string{{"kind": "proton", "version": "UMU-Proton-10.0-4", "path": "/x"}},
+	})
+	if w := post("/api/v1/device/runners", report2, true); w.Code != http.StatusOK {
+		t.Fatalf("second report: %d %s", w.Code, w.Body.String())
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM client_runners WHERE client_id = $1`, clientID).Scan(&rows); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if rows != 1 {
+		t.Errorf("after re-reporting there are %d runner rows, want 1 (replaced, not appended)", rows)
+	}
+	if got := recipe(autoGame)["runnerId"]; got != "UMU-Proton-10.0-4" {
+		t.Errorf("runnerId = %v after the second report, want the newly chosen build", got)
+	}
+}

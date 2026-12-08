@@ -120,6 +120,15 @@ func (q *Queries) CreatePairingCode(ctx context.Context, arg CreatePairingCodePa
 	return err
 }
 
+const deleteClientRunners = `-- name: DeleteClientRunners :exec
+DELETE FROM client_runners WHERE client_id = $1
+`
+
+func (q *Queries) DeleteClientRunners(ctx context.Context, clientID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteClientRunners, clientID)
+	return err
+}
+
 const deleteExpiredPairingCodes = `-- name: DeleteExpiredPairingCodes :execrows
 DELETE FROM pairing_codes WHERE expires_at <= now() AND claimed_at IS NULL
 `
@@ -234,6 +243,68 @@ func (q *Queries) GetClientInstall(ctx context.Context, arg GetClientInstallPara
 	return i, err
 }
 
+const getClientRunnerPreference = `-- name: GetClientRunnerPreference :one
+SELECT kind, version, path, chosen, reported_at
+FROM client_runners
+WHERE client_id = $1
+ORDER BY chosen DESC, kind ASC, version ASC
+LIMIT 1
+`
+
+type GetClientRunnerPreferenceRow struct {
+	Kind       string
+	Version    string
+	Path       string
+	Chosen     bool
+	ReportedAt pgtype.Timestamptz
+}
+
+// The build the device picked if it picked one, otherwise the first by name: the same
+// deterministic fallback the client uses, so the server never shows a runner that the
+// device would not choose.
+func (q *Queries) GetClientRunnerPreference(ctx context.Context, clientID pgtype.UUID) (GetClientRunnerPreferenceRow, error) {
+	row := q.db.QueryRow(ctx, getClientRunnerPreference, clientID)
+	var i GetClientRunnerPreferenceRow
+	err := row.Scan(
+		&i.Kind,
+		&i.Version,
+		&i.Path,
+		&i.Chosen,
+		&i.ReportedAt,
+	)
+	return i, err
+}
+
+const getLatestClientRunner = `-- name: GetLatestClientRunner :one
+SELECT kind, version, path, chosen, reported_at
+FROM client_runners
+ORDER BY chosen DESC, reported_at DESC
+LIMIT 1
+`
+
+type GetLatestClientRunnerRow struct {
+	Kind       string
+	Version    string
+	Path       string
+	Chosen     bool
+	ReportedAt pgtype.Timestamptz
+}
+
+// What the instance shows on the admin game page, where no single device owns the
+// answer: the most recently reported preference wins, chosen rows first.
+func (q *Queries) GetLatestClientRunner(ctx context.Context) (GetLatestClientRunnerRow, error) {
+	row := q.db.QueryRow(ctx, getLatestClientRunner)
+	var i GetLatestClientRunnerRow
+	err := row.Scan(
+		&i.Kind,
+		&i.Version,
+		&i.Path,
+		&i.Chosen,
+		&i.ReportedAt,
+	)
+	return i, err
+}
+
 const getPairingCode = `-- name: GetPairingCode :one
 SELECT code_hash, name, platform, scopes, created_at, expires_at, approved_by, approved_at, claimed_at, client_id
 FROM pairing_codes
@@ -256,6 +327,32 @@ func (q *Queries) GetPairingCode(ctx context.Context, codeHash []byte) (PairingC
 		&i.ClientID,
 	)
 	return i, err
+}
+
+const insertClientRunner = `-- name: InsertClientRunner :exec
+INSERT INTO client_runners (client_id, kind, version, path, chosen, reported_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (client_id, kind, version)
+DO UPDATE SET path = EXCLUDED.path, chosen = EXCLUDED.chosen, reported_at = now()
+`
+
+type InsertClientRunnerParams struct {
+	ClientID pgtype.UUID
+	Kind     string
+	Version  string
+	Path     string
+	Chosen   bool
+}
+
+func (q *Queries) InsertClientRunner(ctx context.Context, arg InsertClientRunnerParams) error {
+	_, err := q.db.Exec(ctx, insertClientRunner,
+		arg.ClientID,
+		arg.Kind,
+		arg.Version,
+		arg.Path,
+		arg.Chosen,
+	)
+	return err
 }
 
 const listAllClients = `-- name: ListAllClients :many
@@ -332,6 +429,51 @@ func (q *Queries) ListClientInstalls(ctx context.Context, clientID pgtype.UUID) 
 			&i.VersionID,
 			&i.InstalledAt,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClientRunners = `-- name: ListClientRunners :many
+SELECT c.name, c.platform, r.kind, r.version, r.path, r.chosen, r.reported_at
+FROM client_runners r
+JOIN clients c ON c.id = r.client_id
+ORDER BY c.name, r.kind, r.version
+`
+
+type ListClientRunnersRow struct {
+	Name       string
+	Platform   string
+	Kind       string
+	Version    string
+	Path       string
+	Chosen     bool
+	ReportedAt pgtype.Timestamptz
+}
+
+func (q *Queries) ListClientRunners(ctx context.Context) ([]ListClientRunnersRow, error) {
+	rows, err := q.db.Query(ctx, listClientRunners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListClientRunnersRow
+	for rows.Next() {
+		var i ListClientRunnersRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Platform,
+			&i.Kind,
+			&i.Version,
+			&i.Path,
+			&i.Chosen,
+			&i.ReportedAt,
 		); err != nil {
 			return nil, err
 		}

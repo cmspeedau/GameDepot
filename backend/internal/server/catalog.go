@@ -345,6 +345,17 @@ func (s *Server) handleGamePage(c *gin.Context) {
 	if len(recipe.Profile) > 0 {
 		_ = json.Unmarshal(recipe.Profile, &recipeProfile)
 	}
+	// The runner id is a fact about the fleet until an operator overrules it. Devices
+	// report what they actually have, so the page shows that read-only; an empty field
+	// means nothing has been reported and nobody has typed one, and stays editable for
+	// exactly that case.
+	runnerReported := false
+	if strings.TrimSpace(recipeProfile.RunnerID) == "" {
+		if row, err := s.db.GetLatestClientRunner(c.Request.Context()); err == nil {
+			recipeProfile.RunnerID = row.Version
+			runnerReported = true
+		}
+	}
 	provider := ""
 	if s.metadata != nil {
 		provider = s.metadata.Name()
@@ -366,6 +377,7 @@ func (s *Server) handleGamePage(c *gin.Context) {
 		"MetadataChoices":  len(s.providers) > 1,
 		"Recipe":           recipe,
 		"RecipeProfile":    recipeProfile,
+		"RunnerReported":   runnerReported,
 		"SavePaths":        savePaths,
 	})
 }

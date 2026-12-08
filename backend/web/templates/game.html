@@ -159,7 +159,13 @@
       </label>
       <label class="block">
         <span class="text-sm">umu runner id (when runner=umu)</span>
-        <input name="runner_id" value="{{if .Recipe.ID.Valid}}{{.RecipeProfile.RunnerID}}{{end}}" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+        {{if .RunnerReported}}
+        <input name="runner_id" value="{{.RecipeProfile.RunnerID}}" disabled class="mt-1 w-full rounded border border-zinc-800 bg-zinc-950 px-3 py-2 text-zinc-400">
+        <span class="text-xs text-zinc-500">reported by a connected device, not typed here. A disabled field is not submitted, so saving this form stores nothing and the value keeps tracking the devices.</span>
+        {{else}}
+        <input name="runner_id" value="{{if .Recipe.ID.Valid}}{{.RecipeProfile.RunnerID}}{{end}}" placeholder="none reported — type one to set it" class="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2">
+        <span class="text-xs text-zinc-500">No device has reported a runner yet. This box is empty because nothing is known, not because none is needed.</span>
+        {{end}}
       </label>
       <label class="block">
         <span class="text-sm">Store client (when runner=store_client, e.g. ubisoft)</span>

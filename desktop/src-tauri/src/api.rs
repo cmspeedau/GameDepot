@@ -329,6 +329,35 @@ impl HttpApiClient {
         }
     }
 
+    /// Tell the instance which runner builds this device found and which one it picked.
+    ///
+    /// Inherent, not part of `ApiClient`: this is telemetry about the machine, and a
+    /// failure to send it must never stop a launch. The caller drops the error with a
+    /// warning, because the alternative is an install or a game refusing to start because
+    /// an inventory report was rejected.
+    pub async fn report_runners(
+        &self,
+        umu: Option<&str>,
+        builds: &[super::runner::RunnerBuild],
+        chosen: &str,
+    ) -> Result<(), ApiError> {
+        let body = serde_json::json!({
+            "umu": umu.unwrap_or(""),
+            "chosen": chosen,
+            "builds": builds.iter().map(|b| serde_json::json!({
+                "kind": b.kind, "version": b.version, "path": b.path.display().to_string(),
+            })).collect::<Vec<_>>(),
+        });
+        let rb = self.apply_auth(self.http.post(self.url("/api/v1/device/runners")).json(&body));
+        let resp = rb.send().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let b = resp.bytes().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+            return Err(parse_api_error(status.as_u16(), &b));
+        }
+        Ok(())
+    }
+
     async fn send_json<T: serde::de::DeserializeOwned>(
         &self,
         rb: reqwest::RequestBuilder,

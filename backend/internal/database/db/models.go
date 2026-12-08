@@ -75,6 +75,15 @@ type ClientInstall struct {
 	UpdatedAt   pgtype.Timestamptz
 }
 
+type ClientRunner struct {
+	ClientID   pgtype.UUID
+	Kind       string
+	Version    string
+	Path       string
+	Chosen     bool
+	ReportedAt pgtype.Timestamptz
+}
+
 type Collection struct {
 	ID        pgtype.UUID
 	UserID    pgtype.UUID

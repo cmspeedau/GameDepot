@@ -239,6 +239,7 @@ func (s *Server) Handler() http.Handler {
 	api.GET("/library", s.requireBearer(s.handleLibrary))
 	api.GET("/library/detections", s.requireBearer(s.handleLibraryDetections))
 	api.POST("/installs", s.requireBearer(s.handleReportInstall))
+	api.POST("/device/runners", s.requireBearer(s.handleReportRunners))
 	api.GET("/games/:id", s.requireBearer(s.handleGame))
 	api.GET("/games/:id/versions", s.requireBearer(s.handleGameVersions))
 	api.GET("/games/:id/recipe", s.requireBearer(s.handleGameRecipe))

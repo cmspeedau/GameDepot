@@ -331,6 +331,27 @@ pub struct RunnerDiscovery {
     pub builds: Vec<runner::RunnerBuild>,
 }
 
+/// Discover this device's runners and tell the instance about them.
+///
+/// Reporting is separate from discovery on purpose: a device that cannot reach the server
+/// still launches games with what it has locally, so the report is warned about and
+/// dropped rather than returned as an error the user has to act on.
+#[tauri::command]
+pub async fn device_report_runners(state: State<'_, AppState>) -> Result<RunnerDiscovery, String> {
+    let (umu, builds) = runner::discover();
+    let chosen = state.settings().runner.clone();
+    if let Ok(client) = state.client() {
+        let umu_str = umu.as_ref().map(|p| p.display().to_string());
+        if let Err(err) = client
+            .report_runners(umu_str.as_deref(), &builds, &chosen)
+            .await
+        {
+            eprintln!("runner report failed: {err}");
+        }
+    }
+    Ok(RunnerDiscovery { umu: umu.map(|p| p.display().to_string()), builds })
+}
+
 #[tauri::command]
 pub async fn runner_discover() -> Result<RunnerDiscovery, String> {
     let (umu, builds) = runner::discover();

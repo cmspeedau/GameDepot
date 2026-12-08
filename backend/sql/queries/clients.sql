@@ -29,6 +29,39 @@ RETURNING id, user_id, name, platform, scopes, created_at, last_seen_at;
 -- name: RevokeClient :exec
 UPDATE clients SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL;
 
+-- name: DeleteClientRunners :exec
+DELETE FROM client_runners WHERE client_id = $1;
+
+-- name: InsertClientRunner :exec
+INSERT INTO client_runners (client_id, kind, version, path, chosen, reported_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (client_id, kind, version)
+DO UPDATE SET path = EXCLUDED.path, chosen = EXCLUDED.chosen, reported_at = now();
+
+-- The build the device picked if it picked one, otherwise the first by name: the same
+-- deterministic fallback the client uses, so the server never shows a runner that the
+-- device would not choose.
+-- name: GetClientRunnerPreference :one
+SELECT kind, version, path, chosen, reported_at
+FROM client_runners
+WHERE client_id = $1
+ORDER BY chosen DESC, kind ASC, version ASC
+LIMIT 1;
+
+-- What the instance shows on the admin game page, where no single device owns the
+-- answer: the most recently reported preference wins, chosen rows first.
+-- name: GetLatestClientRunner :one
+SELECT kind, version, path, chosen, reported_at
+FROM client_runners
+ORDER BY chosen DESC, reported_at DESC
+LIMIT 1;
+
+-- name: ListClientRunners :many
+SELECT c.name, c.platform, r.kind, r.version, r.path, r.chosen, r.reported_at
+FROM client_runners r
+JOIN clients c ON c.id = r.client_id
+ORDER BY c.name, r.kind, r.version;
+
 -- name: GetActiveClientByDevice :one
 SELECT id, user_id, name, platform, token_hash, scopes, created_at, last_seen_at, revoked_at
 FROM clients

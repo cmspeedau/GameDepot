@@ -140,8 +140,10 @@ async function saveServer() {
 
 async function loadRunners() {
   try {
+    // This reports the inventory to the instance as well as discovering it locally, so
+    // the recipe's runner field can show a fact instead of a guess.
     const r = await invoke<{ umu: string | null; builds: typeof runnerOptions.value }>(
-      "runner_discover",
+      "device_report_runners",
     );
     runnerOptions.value = r.builds;
     umuPath.value = r.umu;
