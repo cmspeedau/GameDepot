@@ -29,6 +29,17 @@ RETURNING id, user_id, name, platform, scopes, created_at, last_seen_at;
 -- name: RevokeClient :exec
 UPDATE clients SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL;
 
+-- name: GetActiveClientByDevice :one
+SELECT id, user_id, name, platform, token_hash, scopes, created_at, last_seen_at, revoked_at
+FROM clients
+WHERE user_id = $1 AND name = $2 AND platform = $3 AND revoked_at IS NULL
+ORDER BY created_at DESC
+LIMIT 1;
+
+-- name: RotateClientToken :execrows
+UPDATE clients SET token_hash = $2, last_seen_at = now()
+WHERE id = $1 AND revoked_at IS NULL;
+
 -- name: RevokeClientForUser :execrows
 UPDATE clients SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL;
 

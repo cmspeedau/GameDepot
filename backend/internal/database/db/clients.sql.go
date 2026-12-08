@@ -132,6 +132,37 @@ func (q *Queries) DeleteExpiredPairingCodes(ctx context.Context) (int64, error) 
 	return result.RowsAffected(), nil
 }
 
+const getActiveClientByDevice = `-- name: GetActiveClientByDevice :one
+SELECT id, user_id, name, platform, token_hash, scopes, created_at, last_seen_at, revoked_at
+FROM clients
+WHERE user_id = $1 AND name = $2 AND platform = $3 AND revoked_at IS NULL
+ORDER BY created_at DESC
+LIMIT 1
+`
+
+type GetActiveClientByDeviceParams struct {
+	UserID   pgtype.UUID
+	Name     string
+	Platform string
+}
+
+func (q *Queries) GetActiveClientByDevice(ctx context.Context, arg GetActiveClientByDeviceParams) (Client, error) {
+	row := q.db.QueryRow(ctx, getActiveClientByDevice, arg.UserID, arg.Name, arg.Platform)
+	var i Client
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Name,
+		&i.Platform,
+		&i.TokenHash,
+		&i.Scopes,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
 const getClientByID = `-- name: GetClientByID :one
 SELECT id, user_id, name, platform, token_hash, scopes, created_at, last_seen_at, revoked_at
 FROM clients
@@ -407,6 +438,24 @@ type RevokeClientForUserParams struct {
 
 func (q *Queries) RevokeClientForUser(ctx context.Context, arg RevokeClientForUserParams) (int64, error) {
 	result, err := q.db.Exec(ctx, revokeClientForUser, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const rotateClientToken = `-- name: RotateClientToken :execrows
+UPDATE clients SET token_hash = $2, last_seen_at = now()
+WHERE id = $1 AND revoked_at IS NULL
+`
+
+type RotateClientTokenParams struct {
+	ID        pgtype.UUID
+	TokenHash []byte
+}
+
+func (q *Queries) RotateClientToken(ctx context.Context, arg RotateClientTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rotateClientToken, arg.ID, arg.TokenHash)
 	if err != nil {
 		return 0, err
 	}

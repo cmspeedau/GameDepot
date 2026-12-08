@@ -442,18 +442,48 @@ func (s *Server) handlePairingClaim(c *gin.Context) {
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(tb)
-	clientID := uuid.New()
-	_, err = s.db.CreateClient(c.Request.Context(), db.CreateClientParams{
-		ID:        pgtype.UUID{Bytes: clientID, Valid: true},
-		UserID:    pc.ApprovedBy,
-		Name:      pc.Name,
-		Platform:  pc.Platform,
-		TokenHash: auth.TokenHash(token),
-		Scopes:    pc.Scopes,
-	})
-	if err != nil {
-		c.JSON(500, gin.H{"error": gin.H{"code": "internal", "message": "create client failed"}})
-		return
+	// Re-pairing a device rotates its token rather than adding another row. Claim used to
+	// always insert, so pairing the same laptop three times left three live clients with
+	// three tokens and no way to tell which was current — and every install report,
+	// detection and save cursor since has been attributed to whichever row the client
+	// happens to authenticate as. (user, name, platform) is the identity the pairing code
+	// already carries, so it is what matches on.
+	//
+	// The consequence is deliberate: the old token stops working at once, and two physical
+	// machines that share a name and platform are treated as one device. Rename a machine
+	// if that is wrong for you.
+	var clientID uuid.UUID
+	rotate := false
+	if existing, err := s.db.GetActiveClientByDevice(c.Request.Context(), db.GetActiveClientByDeviceParams{
+		UserID:   pc.ApprovedBy,
+		Name:     pc.Name,
+		Platform: pc.Platform,
+	}); err == nil && existing.ID.Valid {
+		clientID, rotate = existing.ID.Bytes, true
+	} else {
+		clientID = uuid.New()
+	}
+	if rotate {
+		if _, err := s.db.RotateClientToken(c.Request.Context(), db.RotateClientTokenParams{
+			ID:        pgtype.UUID{Bytes: clientID, Valid: true},
+			TokenHash: auth.TokenHash(token),
+		}); err != nil {
+			c.JSON(500, gin.H{"error": gin.H{"code": "internal", "message": "rotate client failed"}})
+			return
+		}
+	} else {
+		_, err = s.db.CreateClient(c.Request.Context(), db.CreateClientParams{
+			ID:        pgtype.UUID{Bytes: clientID, Valid: true},
+			UserID:    pc.ApprovedBy,
+			Name:      pc.Name,
+			Platform:  pc.Platform,
+			TokenHash: auth.TokenHash(token),
+			Scopes:    pc.Scopes,
+		})
+		if err != nil {
+			c.JSON(500, gin.H{"error": gin.H{"code": "internal", "message": "create client failed"}})
+			return
+		}
 	}
 	res, err := s.db.ClaimPairingCode(c.Request.Context(), db.ClaimPairingCodeParams{
 		CodeHash: pc.CodeHash,

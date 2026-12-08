@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +23,131 @@ import (
 	"github.com/cmspeedau/gamedepot/internal/auth"
 	db "github.com/cmspeedau/gamedepot/internal/database/db"
 )
+
+// TestLivePairingRotatesTheSameDevice is the guard for re-pairing. Claim used to insert a
+// clients row unconditionally, so pairing the same laptop three times left three live
+// devices with three tokens — and installs, detections and save cursors were attributed to
+// whichever row the client happened to authenticate as. Rotation is decided against real
+// rows, so only a real Postgres can see it.
+//
+// Run it with GAMEDEPOT_LIVE_DB=1 and DATABASE_URL pointing at a MIGRATED THROWAWAY
+// database: it creates a user and cleans up, but must not be aimed at the deploy stack.
+func TestLivePairingRotatesTheSameDevice(t *testing.T) {
+	if os.Getenv("GAMEDEPOT_LIVE_DB") != "1" {
+		t.Skip("set GAMEDEPOT_LIVE_DB=1 and DATABASE_URL to check against a real database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+
+	userID := uuid.New()
+	name := "rotate-probe-" + userID.String()[:8]
+	if _, err := pool.Exec(ctx,
+		"INSERT INTO users (id, username, display_name, password_hash) VALUES ($1,$2,$3,'x')",
+		userID, name, name); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM clients WHERE user_id = $1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM pairing_codes WHERE approved_by = $1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	}()
+
+	s := New(testConfig(), pool)
+	handler := s.Handler()
+
+	// approveAndClaim writes an approved code the way the dashboard would, claims it, and
+	// returns what the device got.
+	approveAndClaim := func() (string, string) {
+		plain := strings.ToUpper(uuid.New().String()[:12])
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO pairing_codes (code_hash, name, platform, scopes, expires_at, approved_by, approved_at)
+			 VALUES ($1,'desktop','linux','{library:read}', now() + interval '10 minutes', $2, now())`,
+			auth.TokenHash(plain), userID); err != nil {
+			t.Fatalf("insert code: %v", err)
+		}
+		body, _ := json.Marshal(map[string]string{"code": plain})
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/pairing/claim", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("claim: %d %s", w.Code, w.Body.String())
+		}
+		var out struct {
+			ClientID string `json:"clientId"`
+			Token    string `json:"token"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode claim: %v (%s)", err, w.Body.String())
+		}
+		return out.ClientID, out.Token
+	}
+
+	var clientCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM clients WHERE user_id = $1`, userID).Scan(&clientCount); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if clientCount != 0 {
+		t.Fatalf("the probe user already has %d clients", clientCount)
+	}
+
+	firstID, firstToken := approveAndClaim()
+	if n := func() int {
+		var c int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM clients WHERE user_id = $1`, userID).Scan(&c); err != nil {
+			t.Fatalf("count: %v", err)
+		}
+		return c
+	}(); n != 1 {
+		t.Fatalf("after the first claim there are %d clients, want 1", n)
+	}
+
+	secondID, secondToken := approveAndClaim()
+	var n int
+	var stored string
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM clients WHERE user_id = $1`, userID).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT encode(token_hash,'hex') FROM clients WHERE user_id = $1`, userID).Scan(&stored); err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("re-pairing the same device left %d clients, want 1 (rotating)", n)
+	}
+	if secondID != firstID {
+		t.Errorf("client id changed from %s to %s; the device must keep its row", firstID, secondID)
+	}
+	if secondToken == firstToken {
+		t.Error("the token was not rotated, so the old device credential still works")
+	}
+	if want := hex.EncodeToString(auth.TokenHash(secondToken)); stored != want {
+		t.Errorf("stored token hash %s does not match the token handed to the second claim (%s)", stored, want)
+	}
+
+	// Rotation is only correct if the superseded credential is dead.
+	asToken := func(token string) int {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		handler.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := asToken(firstToken); code != http.StatusUnauthorized {
+		t.Errorf("the superseded token still authenticates: %d", code)
+	}
+	if code := asToken(secondToken); code != http.StatusOK {
+		t.Errorf("the rotated token does not work: %d", code)
+	}
+}
 
 // Live check against a real Postgres, gated behind GAMEDEPOT_LIVE_DB=1 with
 // DATABASE_URL pointing at a migrated database.
