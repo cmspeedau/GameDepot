@@ -121,7 +121,12 @@ pub async fn resolve_roots(client: &dyn ApiClient, game_id: &str) -> Result<Vec<
         .unwrap_or_default();
     let home = dirs::home_dir().ok_or_else(|| SyncError::Config("no home directory".into()))?;
     let appdata = dirs::config_dir().ok_or_else(|| SyncError::Config("no config directory".into()))?;
-    let vars = saves::default_vars(&name, &home, &appdata);
+    // The prefix this device would launch the game in. An imported Windows path expands
+    // through it on Linux; if the prefix cannot be resolved the template is left
+    // unexpanded and roots_for reports it as an error rather than collecting nothing.
+    let prefix = crate::prefix::prefix_path(game_id, "default")
+        .unwrap_or_else(|_| home.join("GameDepot").join("prefixes").join(game_id));
+    let vars = saves::default_vars(&name, &home, &appdata, &prefix);
     roots_for(&manifest, std::env::consts::OS, &vars)
 }
 

@@ -183,7 +183,12 @@
       </div>
     </form>
     <h2 class="text-lg mt-8 mb-2">Cloud save locations</h2>
-    <p class="text-sm text-zinc-400 mb-3">Where this game keeps its saves, per platform. A title with no path here is <span class="text-zinc-200">not collected at all</span> — the desktop asks for this list before it syncs anything. Placeholders expand on the device that runs the game: <span class="font-mono text-xs">{user}</span> or <span class="font-mono text-xs">{home}</span> for the home directory, <span class="font-mono text-xs">{appdata}</span> for its config directory, and <span class="font-mono text-xs">{p}</span> or <span class="font-mono text-xs">{name}</span> for the game title. End with <span class="font-mono text-xs">/**</span> to include subfolders.</p>
+    <p class="text-sm text-zinc-400 mb-3">Where this game keeps its saves, per platform. A title with no path here is <span class="text-zinc-200">not collected at all</span> — the desktop asks for this list before it syncs anything. Placeholders expand on the device that runs the game: <span class="font-mono text-xs">{user}</span> or <span class="font-mono text-xs">{home}</span> for the home directory, <span class="font-mono text-xs">{appdata}</span> for its config directory, <span class="font-mono text-xs">{prefix}</span> for the Wine prefix a Proton launch created, and <span class="font-mono text-xs">{p}</span> or <span class="font-mono text-xs">{name}</span> for the game title. End with <span class="font-mono text-xs">/**</span> to include subfolders.</p>
+    <form method="post" action="/dashboard/games/{{uuid .Game.ID}}/ludusavi-import" class="mb-3">
+      <input type="hidden" name="_csrf" value="{{.CSRF}}">
+      <button type="submit" class="btn-ghost" title="Seed the list below from the Ludusavi community database: save locations collapsed to their common root, and the launch command if this game has no executable yet. Existing rows are never overwritten.">Import from Ludusavi</button>
+      <span class="text-xs text-zinc-500 ml-2">Adds a row per platform, in prefix form for Linux, and leaves anything you authored alone.</span>
+    </form>
     {{if .SavePaths}}
     <div class="mb-3 overflow-x-auto rounded-lg border border-zinc-800">
       <table class="w-full text-sm">

@@ -561,8 +561,13 @@ func toVersionDTO(v db.SaveVersion) versionDTO {
 //
 // The save_paths migration comment also lists {save} and {steamid}. Neither is implemented
 // in the client, so they are refused here rather than accepted and ignored.
+// prefix is the Wine prefix a Proton launch created. Ludusavi's save locations are Windows
+// paths, and on Linux the only honest reading of one is inside the prefix — without this
+// placeholder an imported path would expand to a Windows string on a Linux box and collect
+// nothing, silently.
 var savePathPlaceholders = map[string]bool{
-	"user": true, "home": true, "p": true, "name": true, "appdata": true,
+	"user": true, "home": true, "username": true, "p": true, "name": true,
+	"appdata": true, "prefix": true,
 }
 
 var savePathPlatforms = map[string]bool{"windows": true, "linux": true, "macos": true, "*": true}
@@ -620,7 +625,7 @@ func (s *Server) handleCreateSavePath(c *gin.Context) {
 	}
 	if bad := unknownPlaceholders(tmpl); len(bad) > 0 {
 		c.Redirect(http.StatusFound, back+"?flash="+urlEscape(
-			"unknown placeholder {"+strings.Join(bad, "} {")+"}, the desktop expands only {user} {home} {p} {name} {appdata}"))
+			"unknown placeholder {"+strings.Join(bad, "} {")+"}, the desktop expands only {user} {home} {username} {p} {name} {appdata} {prefix}"))
 		return
 	}
 

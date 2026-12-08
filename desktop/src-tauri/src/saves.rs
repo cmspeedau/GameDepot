@@ -332,16 +332,48 @@ pub fn resolve_roots(
 }
 
 /// The variable set a desktop supplies for template expansion: `{user}` is the home
-/// directory, `{p}` the game's install name, `{appdata}` the platform config
-/// directory. Anything else (for example `{steamid}`) must come from the caller.
-pub fn default_vars(game_name: &str, home: &Path, appdata: &Path) -> HashMap<String, String> {
+/// directory, `{username}` the login name alone, `{p}` the game's install name,
+/// `{appdata}` the platform config directory, `{prefix}` the Wine prefix a Proton launch
+/// created. Anything else (for example `{steamid}`) must come from the caller.
+///
+/// `{prefix}` and `{username}` together are what make an imported Windows save location
+/// mean something on Linux. Ludusavi's database stores
+/// `<winLocalAppData>/Game/Saved` and nothing else, and the prefix tree names its user by
+/// **login name**, not home path — `{user}` is the home directory, so
+/// `{prefix}/drive_c/users/{user}` expands to a path containing slashes and does not exist.
+/// Without `{username}` the only faithful Linux expansion is a Windows path that exists
+/// nowhere, and the sync reports "collected 0 files" as though that were a result.
+pub fn default_vars(
+    game_name: &str,
+    home: &Path,
+    appdata: &Path,
+    prefix: &Path,
+) -> HashMap<String, String> {
     let mut vars = HashMap::new();
     vars.insert("user".to_string(), home.display().to_string());
     vars.insert("home".to_string(), home.display().to_string());
+    vars.insert("username".to_string(), login_name(home));
     vars.insert("p".to_string(), game_name.to_string());
     vars.insert("name".to_string(), game_name.to_string());
     vars.insert("appdata".to_string(), appdata.display().to_string());
+    vars.insert("prefix".to_string(), prefix.display().to_string());
     vars
+}
+
+/// The account name a Wine prefix writes its user tree under: USERNAME on Windows, USER
+/// elsewhere, falling back to the home directory's own name — which is what a prefix
+/// created by Proton uses when the environment has nothing to say.
+fn login_name(home: &Path) -> String {
+    for key in ["USER", "USERNAME", "LOGNAME"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.trim().is_empty() {
+                return v;
+            }
+        }
+    }
+    home.file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -385,6 +417,37 @@ mod tests {
         );
         // Unknown placeholder is left for the caller to detect.
         assert_eq!(expand_template("{steamid}/x", &vars), "{steamid}/x");
+    }
+
+    /// A save location imported from Ludusavi arrives as a Windows path with `{prefix}` in
+    /// it, because that is the only honest Linux reading. If the desktop did not supply the
+    /// variable, `roots_for` would see an unresolved placeholder and the sync would collect
+    /// nothing while reporting success.
+    #[test]
+    fn default_vars_supply_the_prefix() {
+        let vars = default_vars(
+            "Timberborn",
+            std::path::Path::new("/home/alice"),
+            std::path::Path::new("/home/alice/.config"),
+            std::path::Path::new("/prefixes/timberborn"),
+        );
+        let expanded = expand_template("{prefix}/drive_c/users/{username}/Documents/Timberborn", &vars);
+        let want = format!(
+            "/prefixes/timberborn/drive_c/users/{}/Documents/Timberborn",
+            vars["username"]
+        );
+        assert_eq!(expanded, want);
+        assert_eq!(
+            vars.get("appdata").map(String::as_str),
+            Some("/home/alice/.config")
+        );
+        // {user} is the home directory and must never be used for a prefix user tree:
+        // interpolating it here would put "/home/alice" into the middle of the path and
+        // leave a double slash where a login name belongs.
+        assert!(
+            !expanded.contains("//"),
+            "prefix path built from a home directory: {expanded}"
+        );
     }
 
     #[test]
