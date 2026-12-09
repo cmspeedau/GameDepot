@@ -329,6 +329,27 @@ impl HttpApiClient {
         }
     }
 
+    /// Fetch one cover object's bytes with the device token attached.
+    ///
+    /// `GET /api/v1/objects/:id` is bearer-authenticated, and an `<img>` tag cannot send a
+    /// header — so the webview can never load a cover URL directly, however correct that
+    /// URL is. The bytes have to come through here and be handed to the page as a blob.
+    /// Inherent rather than part of `ApiClient`, because a failure to fetch art must never
+    /// fail an install.
+    pub async fn cover_bytes(&self, object_id: &str) -> Result<Vec<u8>, ApiError> {
+        let rb = self.apply_auth(
+            self.http
+                .get(self.url(&format!("/api/v1/objects/{object_id}"))),
+        );
+        let resp = rb.send().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+        if !status.is_success() {
+            return Err(parse_api_error(status.as_u16(), &bytes));
+        }
+        Ok(bytes.to_vec())
+    }
+
     /// Tell the instance which runner builds this device found and which one it picked.
     ///
     /// Inherent, not part of `ApiClient`: this is telemetry about the machine, and a

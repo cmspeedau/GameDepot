@@ -95,6 +95,9 @@ async function refresh() {
     status.value = me.value ? `Signed in as ${me.value.username}` : "Not signed in";
     if (me.value) {
       library.value = await invoke<LibraryItem[]>("library_list");
+      // Fetch art after the list lands, so the grid paints immediately and covers appear
+      // as they arrive rather than blocking the refresh on a download per game.
+      for (const g of library.value) void loadCover(g.coverUrl);
       try {
         detections.value = await invoke<DetectedInstall[]>("library_detections");
       } catch {
@@ -136,6 +139,42 @@ async function saveServer() {
     },
   });
   await refresh();
+}
+
+// Cover art cannot be a URL the webview loads itself: GET /api/v1/objects/:id is
+// bearer-authenticated and an <img> tag sends no header, so every cover resolved to a 401
+// and the library showed gradient placeholders for games the instance has art for. The
+// bytes come through the Rust client instead and are shown as blob URLs, fetched once per
+// object and cached by id.
+const coverUrls = ref<Record<string, string>>({});
+const coverPending = new Set<string>();
+
+function coverObjectId(url: string | null | undefined): string {
+  if (!url) return "";
+  const match = url.match(/\/objects\/([0-9a-fA-F-]{36})/);
+  return match ? match[1] : "";
+}
+
+async function loadCover(url: string | null | undefined) {
+  const id = coverObjectId(url);
+  if (!id || coverUrls.value[id] || coverPending.has(id)) return;
+  coverPending.add(id);
+  try {
+    const bytes = await invoke<number[]>("cover_get", { objectId: id });
+    const blob = new Blob([new Uint8Array(bytes)]);
+    coverUrls.value = { ...coverUrls.value, [id]: URL.createObjectURL(blob) };
+  } catch {
+    // Art is decoration. A game with no cover still lists, installs, launches and syncs,
+    // so this is swallowed rather than surfaced — but it is not silent in the details
+    // view, which shows initials when there is nothing to draw.
+  } finally {
+    coverPending.delete(id);
+  }
+}
+
+function coverSrc(url: string | null | undefined): string {
+  const id = coverObjectId(url);
+  return id ? coverUrls.value[id] ?? "" : "";
 }
 
 async function loadRunners() {
@@ -344,7 +383,7 @@ onMounted(async () => {
             <article v-for="g in filtered()" :key="g.id" class="card" @click="selectGame(g.id)">
               <div class="cover">
                 <span class="badge">{{ g.installedVersionId ? 'Installed' : detected(g.id) ? 'On server' : 'Not installed' }}</span>
-                <img v-if="g.coverUrl" :src="g.coverUrl" alt="" style="width:100%;height:100%;object-fit:cover;position:absolute;inset:0" />
+                <img v-if="g.coverUrl" :src="coverSrc(g.coverUrl)" alt="" style="width:100%;height:100%;object-fit:cover;position:absolute;inset:0" />
                 <span v-else style="font-weight:700">{{ initials(g.name) }}</span>
               </div>
               <div class="card-body">
@@ -360,7 +399,7 @@ onMounted(async () => {
           <div v-else class="list-view">
             <div v-for="g in filtered()" :key="g.id" class="list-row" @click="selectGame(g.id)">
               <div class="cover">
-                <img v-if="g.coverUrl" :src="g.coverUrl" alt="" style="width:100%;height:100%;object-fit:cover;position:absolute;inset:0" />
+                <img v-if="g.coverUrl" :src="coverSrc(g.coverUrl)" alt="" style="width:100%;height:100%;object-fit:cover;position:absolute;inset:0" />
                 <span v-else style="font-weight:700;font-size:11px">{{ initials(g.name) }}</span>
               </div>
               <div>
@@ -385,7 +424,7 @@ onMounted(async () => {
             <div class="modal-body">
               <div class="gd-top">
                 <div class="cover-large">
-                  <img v-if="selectedGame()?.coverUrl" :src="selectedGame()!.coverUrl!" alt="" style="width:100%;height:100%;object-fit:cover" />
+                  <img v-if="selectedGame()?.coverUrl" :src="coverSrc(selectedGame()?.coverUrl)" alt="" style="width:100%;height:100%;object-fit:cover" />
                   <span v-else style="font-weight:700;font-size:20px">{{ initials(selectedGame()?.name || '') }}</span>
                 </div>
                 <div class="gd-details">
@@ -394,10 +433,12 @@ onMounted(async () => {
                     <span class="k">In library</span>
                     <span class="v">{{ detected(selectedGame()!.id)!.library }} · {{ detected(selectedGame()!.id)!.path }}</span>
                   </div>
-                  <div class="field"><span class="k">Summary</span><span class="v">{{ selectedGame()?.summary || '-' }}</span></div>
                 </div>
               </div>
-              <p class="desc">{{ selectedGame()?.summary }}</p>
+              <!-- One summary, at the bottom where the prose belongs. It used to appear
+                   here and again as a "Summary" row in the details list on the right, so
+                   the same paragraph was rendered twice in one panel. -->
+              <p v-if="selectedGame()?.summary" class="desc">{{ selectedGame()?.summary }}</p>
             </div>
             <div class="modal-footer">
               <button class="btn-ghost" @click="gameDetailOpen = false">Close</button>

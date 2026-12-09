@@ -54,6 +54,7 @@ pub fn run() {
             commands::launch_game,
             commands::runner_discover,
             commands::device_report_runners,
+            commands::cover_get,
             commands::recipe_get,
             commands::record_compatibility,
             commands::prefix_path_for,

@@ -331,6 +331,21 @@ pub struct RunnerDiscovery {
     pub builds: Vec<runner::RunnerBuild>,
 }
 
+/// Fetch a cover image's bytes for the UI.
+///
+/// The API's object route is bearer-authenticated and an `<img>` tag cannot send a header,
+/// so the page cannot load a cover URL on its own — the library showed gradient
+/// placeholders for games the instance has art for. The bytes come back through here and
+/// the page turns them into a blob URL.
+#[tauri::command]
+pub async fn cover_get(state: State<'_, AppState>, object_id: String) -> Result<Vec<u8>, String> {
+    let object_id = object_id.trim().to_string();
+    if object_id.is_empty() {
+        return Err("no object id".to_string());
+    }
+    state.client()?.cover_bytes(&object_id).await.map_err(e)
+}
+
 /// Discover this device's runners and tell the instance about them.
 ///
 /// Reporting is separate from discovery on purpose: a device that cannot reach the server
