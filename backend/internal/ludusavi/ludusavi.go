@@ -53,7 +53,51 @@ type FileRule struct {
 // LaunchRule is one way to start the game, with the arguments its store expects.
 type LaunchRule struct {
 	When      []map[string]string `yaml:"when"`
-	Arguments []string            `yaml:"arguments"`
+	Arguments argList             `yaml:"arguments"`
+}
+
+// argList accepts the two shapes the real database uses for launch arguments: a sequence
+// of strings, and a bare string.
+//
+// Discovered only by parsing the actual file — a fixture transcribed from two entries says
+// nothing about 25k of them. Declaring []string alone fails the whole document, which is
+// the same class of mistake this project has now met on Epic four times: one unexpected
+// field shape discards every title in the file.
+type argList []string
+
+func (a *argList) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == 0 || value.Tag == "!!null" {
+		*a = nil
+		return nil
+	}
+	if value.Kind == yaml.ScalarNode {
+		var s string
+		if err := value.Decode(&s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			*a = nil
+			return nil
+		}
+		// A scalar argument may itself carry spaces, which is one argument rather than
+		// several: "-windowed" and "--in-progress foo" both arrive this way, and splitting
+		// would invent options the game never declared.
+		*a = argList{s}
+		return nil
+	}
+	var list []string
+	if err := value.Decode(&list); err != nil {
+		return err
+	}
+	out := make(argList, 0, len(list))
+	for _, s := range list {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	*a = out
+	return nil
 }
 
 // Parse reads the manifest. A file that does not parse is an error with the byte count:

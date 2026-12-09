@@ -1,6 +1,7 @@
 package ludusavi
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -196,5 +197,105 @@ func TestLaunchHintReadsArgumentsAndSkipsOtherPlatforms(t *testing.T) {
 	}
 	if exe, _, ok := tim.LaunchHint(PlatformWindows); !ok || exe != "Timberborn.exe" {
 		t.Errorf("windows launch = %q ok=%v, want Timberborn.exe", exe, ok)
+	}
+}
+
+// TestArgumentsAcceptBothShapes: the real database writes launch arguments as a sequence
+// sometimes and as a bare string other times. Declaring []string alone fails the whole
+// document — one unexpected field shape discarding all 53,636 titles, which is the same
+// mistake this project has now met repeatedly on Epic.
+func TestArgumentsAcceptBothShapes(t *testing.T) {
+	m, err := Parse([]byte(`
+ListGame:
+  launch:
+    "<base>/a.exe":
+      - arguments:
+          - "-one"
+          - "-two"
+        when:
+          - os: windows
+StringGame:
+  launch:
+    "<base>/b.exe":
+      - arguments: "-windowed"
+        when:
+          - os: windows
+SpacedGame:
+  launch:
+    "<base>/c.exe":
+      - arguments: "--lang en_US"
+        when:
+          - os: windows
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, e, _ := m.Lookup("ListGame")
+	_, args, ok := e.LaunchHint(PlatformWindows)
+	if !ok || len(args) != 2 {
+		t.Errorf("sequence form = %v ok=%v, want two arguments", args, ok)
+	}
+	_, e, _ = m.Lookup("StringGame")
+	_, args, ok = e.LaunchHint(PlatformWindows)
+	if !ok || len(args) != 1 || args[0] != "-windowed" {
+		t.Errorf("scalar form = %v ok=%v, want one argument -windowed", args, ok)
+	}
+	// A scalar with a space is ONE argument. Splitting it would invent an option the
+	// database never declared.
+	_, e, _ = m.Lookup("SpacedGame")
+	_, args, ok = e.LaunchHint(PlatformWindows)
+	if !ok || len(args) != 1 || args[0] != "--lang en_US" {
+		t.Errorf("spaced scalar = %q ok=%v, want one argument \"--lang en_US\"", args, ok)
+	}
+}
+
+// TestRealManifestParses is the only check that the decoding matches the actual database.
+// The fixture above is transcribed by me, so a struct that agrees with my own transcription
+// proves nothing about 53,636 real entries — which is how every Epic response in this
+// project has already gone wrong once.
+//
+// Run with LUDUSAVI_MANIFEST=/path/to/manifest.yaml.
+func TestRealManifestParses(t *testing.T) {
+	path := os.Getenv("LUDUSAVI_MANIFEST")
+	if path == "" {
+		t.Skip("set LUDUSAVI_MANIFEST to a copy of data/manifest.yaml to check against the real database")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	m, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m) < 10000 {
+		t.Fatalf("only %d titles parsed from %d bytes; the database holds ~25k, so the struct is wrong",
+			len(m), len(data))
+	}
+	t.Logf("parsed %d titles from %d bytes", len(m), len(data))
+
+	for _, title := range []string{"Timberborn", "Satisfactory"} {
+		key, entry, near := m.Lookup(title)
+		if key == "" {
+			t.Errorf("%q not found; close: %v", title, near)
+			continue
+		}
+		paths := entry.SavePaths()
+		if len(paths) == 0 {
+			t.Errorf("%q yielded no save paths from a database that lists them", title)
+			continue
+		}
+		for _, p := range paths {
+			if strings.Contains(p.Template, "<") {
+				t.Errorf("%s/%s template still carries a Ludusavi variable: %q",
+					title, p.Platform, p.Template)
+			}
+			t.Logf("%s [%s] %s", title, p.Platform, p.Template)
+		}
+		if exe, args, ok := entry.LaunchHint(PlatformWindows); ok {
+			t.Logf("%s launch (windows): %s %v", title, exe, args)
+		} else {
+			t.Logf("%s has no windows launch entry", title)
+		}
 	}
 }
