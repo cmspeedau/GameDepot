@@ -3,10 +3,66 @@ package ubisoft
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/cmspeedau/gamedepot/internal/store"
 )
+
+// A rejected credential has to be distinguishable from an outage, because the server flags a
+// connection for re-auth only when it can see store.ErrReauth — and it deliberately does NOT
+// flag on a transient failure, so that a rate-limited endpoint does not mark a good account
+// dead. Before this, both looked identical: a plain error.
+func TestRefreshDistinguishesRejectedCredentialFromOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		wantReauth bool
+	}{
+		{"unauthorized", http.StatusUnauthorized, true},
+		{"forbidden", http.StatusForbidden, true},
+		{"server error", http.StatusInternalServerError, false},
+		{"bad gateway", http.StatusBadGateway, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			_, err := RefreshUbisoftSession(context.Background(),
+				Config{SessionsURL: srv.URL, Timeout: 5 * time.Second}, "tkt")
+			if err == nil {
+				t.Fatal("a non-200 must be an error")
+			}
+			if got := errors.Is(err, store.ErrReauth); got != tc.wantReauth {
+				t.Errorf("ErrReauth = %v, want %v (err: %v)", got, tc.wantReauth, err)
+			}
+		})
+	}
+}
+
+// The remember-me route carries the same distinction, since it is the one that succeeds
+// after the access ticket has already expired.
+func TestRememberTicketRejectionIsReauth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]any{"message": "ticket expired"})
+	}))
+	defer srv.Close()
+	_, err := LoginUbisoftWithRememberTicket(context.Background(),
+		Config{SessionsURL: srv.URL, Timeout: 5 * time.Second}, "rm-dead")
+	if !errors.Is(err, store.ErrReauth) {
+		t.Fatalf("err = %v, want it to wrap store.ErrReauth", err)
+	}
+	// The human-readable reason survives the wrap; the dashboard shows it.
+	if !strings.Contains(err.Error(), "ticket expired") {
+		t.Errorf("err = %v, want Ubisoft's message preserved", err)
+	}
+}
 
 func TestCreateUbisoftSessionSuccess(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

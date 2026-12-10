@@ -230,7 +230,11 @@ func readUbisoftSession(attempt ubiAttempt) (UbisoftSession, error) {
 			if msg == "" {
 				msg = "Ubisoft rejected the email or password"
 			}
-			return UbisoftSession{}, fmt.Errorf("ubisoft: %s", msg)
+			// Wrapped as ErrReauth so the caller can tell a rejected credential from a
+			// transient outage. GOG and Epic already do this; without it a dead
+			// remember-me ticket looked like a network failure and the connection was
+			// never flagged, so the dashboard kept retrying a session that could not work.
+			return UbisoftSession{}, fmt.Errorf("ubisoft: %s: %w", msg, store.ErrReauth)
 		}
 		botWall := attempt.status == http.StatusForbidden && attempt.body["message"] == nil && attempt.body["environment"] == nil
 		suffix := ""
@@ -332,6 +336,11 @@ func RefreshUbisoftSession(ctx context.Context, cfg Config, ticket string) (Ubis
 		return UbisoftSession{}, fmt.Errorf("ubisoft: refresh unreachable: %w", err)
 	}
 	defer resp.Body.Close()
+	// A ticket Ubisoft will not replay is a dead session, not an outage: say so, or the
+	// caller treats it as transient and the connection is never flagged for re-auth.
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return UbisoftSession{}, fmt.Errorf("ubisoft: %w", store.ErrReauth)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return UbisoftSession{}, fmt.Errorf("ubisoft: refresh failed (%d)", resp.StatusCode)
 	}

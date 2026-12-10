@@ -385,8 +385,48 @@ func (s *Server) ubisoftClient(ctx context.Context) (*ubisoft.Client, db.StoreCo
 	if !ok {
 		return nil, db.StoreConnection{}, false
 	}
-	client := ubisoft.NewClient(ubisoft.DefaultConfig(), ubisoft.Tokens{Ticket: sess.Access, RememberMeTicket: sess.Refresh})
+	cfg := ubisoft.DefaultConfig()
+	client := ubisoft.NewClient(cfg, ubisoft.Tokens{Ticket: sess.Access, RememberMeTicket: sess.Refresh})
+	// Ubisoft sessions live about a day, and the connection is stored with that expiry.
+	// GOG and Epic both renew here; Ubisoft did not, so a connection that had worked once
+	// became a permanent "needs sign-in" the next day even though the long-lived
+	// remember-me ticket needed no password at all.
+	if tokens, abort, renewed := s.renewIfExpiring(ctx, sess, func(ctx context.Context) (renewedTokens, error) {
+		// The remember-me ticket first: an expired access ticket cannot renew itself, which
+		// is the whole reason the ticket route exists. Falling back to the ticket covers a
+		// connection stored before a remember-me value was captured.
+		if sess.Refresh != "" {
+			fresh, err := ubisoft.LoginUbisoftWithRememberTicket(ctx, cfg, sess.Refresh)
+			if err == nil {
+				return ubisoftTokens(fresh, nil)
+			}
+			if !errors.Is(err, store.ErrReauth) {
+				return renewedTokens{}, err
+			}
+		}
+		fresh, err := ubisoft.RefreshUbisoftSession(ctx, cfg, sess.Access)
+		return ubisoftTokens(fresh, err)
+	}); abort {
+		return nil, db.StoreConnection{}, false
+	} else if renewed {
+		client = ubisoft.NewClient(cfg, ubisoft.Tokens{Ticket: tokens.Access, RememberMeTicket: tokens.Refresh})
+	}
 	return client, sess.Conn, true
+}
+
+// ubisoftTokens maps a renewed session onto the rotation the connection row stores. The
+// expiry is assumed rather than parsed: Ubisoft's expiration field is a string whose format
+// has varied, and the connect path already assumes a day, so renewing on a different
+// reading of it would make two code paths disagree about when a session dies.
+func ubisoftTokens(sess ubisoft.UbisoftSession, err error) (renewedTokens, error) {
+	if err != nil {
+		return renewedTokens{}, err
+	}
+	return renewedTokens{
+		Access:    sess.Ticket,
+		Refresh:   sess.RememberMeTicket,
+		ExpiresIn: 24 * time.Hour,
+	}, nil
 }
 
 // no active connection exists. It is the single dispatch point the store update check
