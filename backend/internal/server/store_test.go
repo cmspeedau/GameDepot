@@ -228,6 +228,83 @@ func TestStoresPageUnconfiguredRenders(t *testing.T) {
 	}
 }
 
+// A wrong code must stay retryable and an expired challenge must not linger: Ubisoft's
+// ticket survives a bad attempt, and the entry holds a bearer credential that, outliving its
+// usefulness, would sit in memory with no owner.
+func TestPendingChallengesAreRetryableAndExpire(t *testing.T) {
+	p := &pendingChallenges{}
+	p.put("user-1", "ticket-a", "email")
+
+	got, ok := p.get("user-1")
+	if !ok || got.ticket != "ticket-a" || got.method != "email" {
+		t.Fatalf("get = %+v,%v", got, ok)
+	}
+	// Reading does not consume it, so a mistyped code can be resent.
+	if _, ok := p.get("user-1"); !ok {
+		t.Fatal("get consumed the challenge; a wrong code would be unrecoverable")
+	}
+	if _, ok := p.get("user-2"); ok {
+		t.Error("another user read a challenge they were not issued")
+	}
+
+	p.clear("user-1")
+	if _, ok := p.get("user-1"); ok {
+		t.Fatal("clear left the challenge in place")
+	}
+
+	p.put("user-3", "ticket-c", "sms")
+	p.mu.Lock()
+	p.entries["user-3"] = ubiChallenge{ticket: "ticket-c", method: "sms",
+		created: time.Now().Add(-ubiChallengeTTL - time.Minute)}
+	p.mu.Unlock()
+	if _, ok := p.get("user-3"); ok {
+		t.Error("a challenge older than the TTL must be refused")
+	}
+	p.mu.Lock()
+	_, still := p.entries["user-3"]
+	p.mu.Unlock()
+	if still {
+		t.Error("an expired challenge must be dropped when read, not kept forever")
+	}
+}
+
+// TestStoresPageShowsTheCodeFormOnlyWhenPending guards the half of ADR-0011's interactive
+// step the operator actually sees: without the form the challenge is a dead end again, and
+// with it always visible the page asks for a code nobody is waiting for.
+func TestStoresPageShowsTheCodeFormOnlyWhenPending(t *testing.T) {
+	s := New(testConfig(), nil)
+	render := func(pending bool) string {
+		var buf bytes.Buffer
+		if err := s.templates.ExecuteTemplate(&buf, "stores.html", gin.H{
+			"Title": "Store connections", "AuthorizeURL": "https://auth.gog.com/auth?x=1",
+			"EpicAuthorizeURL": "https://www.epicgames.com/id/login",
+			"CSRF":             "tok", "UbisoftPending2FA": pending,
+		}); err != nil {
+			t.Fatalf("pending=%v: %v", pending, err)
+		}
+		return buf.String()
+	}
+
+	on := render(true)
+	for _, want := range []string{"/dashboard/stores/ubisoft/2fa", `name="code"`, "Submit code"} {
+		if !strings.Contains(on, want) {
+			t.Errorf("pending form missing %q", want)
+		}
+	}
+	// The ticket never reaches the page; only the route and the code field do.
+	if strings.Contains(on, "ticket-a") || strings.Contains(on, "TwoFactorTicket") {
+		t.Error("a challenge ticket was rendered into the page")
+	}
+
+	off := render(false)
+	if strings.Contains(off, "/dashboard/stores/ubisoft/2fa") {
+		t.Error("the code form renders with no challenge pending")
+	}
+	if !strings.Contains(off, `/dashboard/stores/ubisoft/connect`) {
+		t.Error("the connect form disappeared")
+	}
+}
+
 func TestEpicLibraryFragmentRenders(t *testing.T) {
 	s := New(testConfig(), nil)
 	var buf bytes.Buffer

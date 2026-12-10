@@ -41,7 +41,10 @@ type Server struct {
 	// request per namespace, which is minutes of work for a large collection, so it is
 	// reused until it expires or an operator asks for it again.
 	libraries *libraryCache
-	metadata  metadata.Provider
+	// ubiChallenges holds in-flight Ubisoft 2FA tickets, keyed by dashboard user, between
+	// the password post that receives the challenge and the code post that completes it.
+	ubiChallenges *pendingChallenges
+	metadata      metadata.Provider
 	// providers lists every enabled source in dashboard order, the default first, so the
 	// lookup panel can offer a choice without a request ever naming something unconfigured.
 	providers []metadata.Provider
@@ -51,7 +54,8 @@ type Server struct {
 
 func New(cfg config.Config, pool *pgxpool.Pool) *Server {
 	s := &Server{cfg: cfg, pool: pool, db: db.New(pool), sessions: auth.NewSessionManager(pool),
-		limiter: auth.NewRateLimiter(), tasks: tasks.New(), libraries: &libraryCache{}}
+		limiter: auth.NewRateLimiter(), tasks: tasks.New(), libraries: &libraryCache{},
+		ubiChallenges: &pendingChallenges{}}
 
 	// The sealing key is optional for the rest of the server; store routes refuse to
 	// run without it. config.Load has already rejected a malformed key and a store
@@ -226,6 +230,7 @@ func (s *Server) Handler() http.Handler {
 	admin.GET("/stores/epic/library", s.handleEpicLibrary)
 	admin.POST("/stores/epic/ingest", s.handleEpicIngest)
 	admin.POST("/stores/ubisoft/connect", s.handleUbisoftConnect)
+	admin.POST("/stores/ubisoft/2fa", s.handleUbisoftTwoFactor)
 	admin.GET("/stores/ubisoft/library", s.handleUbisoftLibrary)
 	admin.POST("/stores/ubisoft/ingest", s.handleUbisoftIngest)
 	admin.POST("/stores/connection/:id/disconnect", s.handleStoreDisconnect)

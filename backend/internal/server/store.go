@@ -52,6 +52,60 @@ type cachedLibrary struct {
 
 // libraryCache is process-local, like the task registry. A restart empties it, which is
 // the same trade this instance already makes elsewhere and the page does not hide.
+// ubiChallengeTTL bounds how long a held Ubisoft 2FA ticket stays usable. Ubisoft's own
+// window is short, and a ticket left in memory past a user walking away is a credential
+// with no owner, so the entry expires rather than waiting to be cleared.
+const ubiChallengeTTL = 10 * time.Minute
+
+type ubiChallenge struct {
+	ticket  string
+	method  string
+	created time.Time
+}
+
+// pendingChallenges holds Ubisoft 2FA tickets between the two posts that need them: the
+// password post that receives the challenge, and the code post that completes it.
+//
+// Server-side rather than a hidden form field on purpose. The ticket is a bearer
+// credential for the sessions endpoint, and putting it in the DOM exposes it to anything
+// that reads the page — extensions, saved copies, the browser's own history of the form.
+// ADR-0011 requires the challenge to reach the client as a first-class step; it says
+// nothing about storing the secret there.
+type pendingChallenges struct {
+	mu      sync.Mutex
+	entries map[string]ubiChallenge
+}
+
+func (p *pendingChallenges) put(userID, ticket, method string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.entries == nil {
+		p.entries = map[string]ubiChallenge{}
+	}
+	p.entries[userID] = ubiChallenge{ticket: ticket, method: method, created: time.Now()}
+}
+
+// get returns a live ticket without consuming it: a wrong code must stay retryable, and
+// Ubisoft's ticket survives the attempt.
+func (p *pendingChallenges) get(userID string) (ubiChallenge, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.entries[userID]
+	if !ok || time.Since(e.created) > ubiChallengeTTL {
+		if ok {
+			delete(p.entries, userID)
+		}
+		return ubiChallenge{}, false
+	}
+	return e, true
+}
+
+func (p *pendingChallenges) clear(userID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.entries, userID)
+}
+
 type libraryCache struct {
 	mu      sync.Mutex
 	entries map[string]cachedLibrary
@@ -162,11 +216,27 @@ func (s *Server) handleStoresPage(c *gin.Context) {
 		views = append(views, maskConnection(row))
 	}
 	s.render(c, "stores.html", gin.H{
-		"Title":            "Store connections",
-		"Connections":      views,
-		"AuthorizeURL":     gog.AuthorizeURL(),
-		"EpicAuthorizeURL": epic.AuthorizeURL(),
+		"Title":             "Store connections",
+		"Connections":       views,
+		"AuthorizeURL":      gog.AuthorizeURL(),
+		"EpicAuthorizeURL":  epic.AuthorizeURL(),
+		"UbisoftPending2FA": s.ubiPending2FA(c),
 	})
+}
+
+// ubiPending2FA reports whether this dashboard user has an unresolved Ubisoft challenge,
+// so the page offers the code field rather than making them retype credentials to get it.
+func (s *Server) ubiPending2FA(c *gin.Context) bool {
+	value, ok := c.Get("session")
+	if !ok {
+		return false
+	}
+	sess, ok := value.(*auth.Session)
+	if !ok {
+		return false
+	}
+	_, live := s.ubiChallenges.get(sess.UserID.String())
+	return live
 }
 
 // handleGogConnect exchanges a pasted sign-in code for a session and stores it sealed.
@@ -242,15 +312,67 @@ func (s *Server) handleUbisoftConnect(c *gin.Context) {
 		return
 	}
 	if res.TwoFactor != nil {
-		// Stash the 2FA ticket in a short-lived cookie-less flow is out of scope;
-		// surface it as a flash for now.
-		c.Redirect(http.StatusFound, "/dashboard/stores?flash=2fa+required")
+		// ADR-0011 made this challenge a first-class interactive step. The ticket is held
+		// server-side against the dashboard user so the code post can complete it without
+		// a bearer credential ever reaching the page.
+		userID := c.MustGet("session").(*auth.Session).UserID.String()
+		s.ubiChallenges.put(userID, res.TwoFactor.TwoFactorTicket, res.TwoFactor.Method)
+		method := strings.TrimSpace(res.TwoFactor.Method)
+		if method == "" {
+			method = "your Ubisoft account"
+		}
+		slog.InfoContext(c.Request.Context(), "ubisoft 2fa challenge issued", "method", method)
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash="+urlEscape("code sent to "+method))
 		return
 	}
-	sess := res.Session
-	expires := 24 * time.Hour
-	if err := s.saveProviderConnection(c.Request.Context(), "ubisoft", "Ubisoft account", sess.UserID,
-		sess.Ticket, sess.RememberMeTicket, expires); err != nil {
+	if err := s.saveUbisoftSession(c.Request.Context(), *res.Session); err != nil {
+		slog.ErrorContext(c.Request.Context(), "ubisoft connection save", "err", err)
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash=save+failed")
+		return
+	}
+	c.Redirect(http.StatusFound, "/dashboard/stores?flash=connected")
+}
+
+// saveUbisoftSession stores a completed session, whether it came straight from a password
+// or from finishing a 2FA challenge. Ubisoft does not report a session lifetime we can
+// trust across regions, so the expiry is the same assumption the connect path has always
+// made; renewal is what keeps the row usable rather than this number.
+func (s *Server) saveUbisoftSession(ctx context.Context, sess ubisoft.UbisoftSession) error {
+	return s.saveProviderConnection(ctx, "ubisoft", "Ubisoft account", sess.UserID,
+		sess.Ticket, sess.RememberMeTicket, 24*time.Hour)
+}
+
+// handleUbisoftTwoFactor exchanges the operator's code for the session the challenge
+// started. A wrong code leaves the ticket in place so it can be retried; a ticket Ubisoft
+// itself rejects is cleared, because replaying a dead challenge only produces the same 401.
+func (s *Server) handleUbisoftTwoFactor(c *gin.Context) {
+	if !s.storeEnabled(c) {
+		return
+	}
+	userID := c.MustGet("session").(*auth.Session).UserID.String()
+	chal, ok := s.ubiChallenges.get(userID)
+	if !ok {
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash="+
+			urlEscape("no Ubisoft sign-in is pending; connect again"))
+		return
+	}
+	code := strings.TrimSpace(c.PostForm("code"))
+	if code == "" {
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash=enter+the+code")
+		return
+	}
+	session, err := ubisoft.CompleteUbisoftTwoFactor(c.Request.Context(),
+		ubisoft.DefaultConfig(), code, chal.ticket)
+	if err != nil {
+		if errors.Is(err, store.ErrReauth) {
+			s.ubiChallenges.clear(userID)
+		}
+		slog.WarnContext(c.Request.Context(), "ubisoft 2fa failed", "err", err)
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash="+urlEscape(flashOf(err)))
+		return
+	}
+	s.ubiChallenges.clear(userID)
+	if err := s.saveUbisoftSession(c.Request.Context(), session); err != nil {
 		slog.ErrorContext(c.Request.Context(), "ubisoft connection save", "err", err)
 		c.Redirect(http.StatusFound, "/dashboard/stores?flash=save+failed")
 		return
