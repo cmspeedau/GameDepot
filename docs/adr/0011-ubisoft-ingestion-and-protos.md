@@ -179,6 +179,16 @@ content — but Ubisoft *can* deliver content, so the accurate description is an
 port rather than a deliberate limitation. Closing these three gaps is implementation work
 against an accepted decision, not a new one.
 
+- **The ownership gateway rejected the launcher app id.** Context above records two public
+  app ids "each with a reason": `3ad0af50-…` as the Connect PC client and `f68a4bb5-…` as
+  the sessions one. On a live account the first is accepted nowhere in this flow: the
+  GraphQL ownership call sending it answered 401 `UNAUTHORIZED_APPLICATION` on
+  2026-12-10, while the predecessor's `getUbisoftOwnedTitles` used the sessions id
+  against the same gateway, and the demux socket carries no app id at all. Only
+  `f68a4bb5-…` is needed, and the launcher id has been removed from the source rather
+  than left as a tempting constant. The two-id distinction in Context was accurate about
+  the *endpoints'* origins, not about which ones this project's calls may use.
+
 Provenance, restated because it was asked: the schemas came from
 `claabs/uplay-install-reverse` (install-manifest) and
 `YoobieRE/ubisoft-demux-node` (demux socket, download service, ownership), both MIT, per
