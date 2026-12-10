@@ -83,10 +83,11 @@ tracked.
   when a separate decision is written about the desktop reading a launcher's local state
   on the user's machine. The second is a `library_detections` question, not a store
   connector, and would need its own ADR before any code.
-- **Also noted, not decided here:** ADR-0011 accepted that Ubisoft's 2FA challenge is "a
-  first-class interactive step", and the shipped connect handler currently discards the
-  ticket and flashes `2fa required`. That is an unimplemented decision in an accepted ADR,
-  not a gap in this one, and it is tracked as a defect against ADR-0011.
+- **Also noted, not decided here:** ADR-0011 has an implementation-status section dated
+  2026-12-10 recording that the shipped Ubisoft connect discards the 2FA ticket ADR-0011
+  accepted as a first-class interactive step, never renews its session, and registers a
+  `store_client` game instead of running the acquisition it authorised. Those are unfinished
+  port work against an accepted decision, not a gap in this one.
 
 ## Alternatives considered
 

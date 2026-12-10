@@ -131,3 +131,56 @@ Verified 2026-11-18: the vendored MIT set covers every message the acquisition f
 (`SignOwnershipReq/Rsp`, `OwnershipTokenReq/Rsp`, `GetBatchDownloadUrlsReq`, `UrlReq`,
 `UrlRsp`, `InitializeReq/Rsp`, the embedded `configuration` blob, and `Manifest`/`Slice`
 with `Chunk`), so the two unlicensed sources are not required for any planned work.
+
+## Implementation status (2026-12-10)
+
+The decision stands. This section records two things that were not known when it was
+written, and changes none of its reasoning.
+
+**A live ingest was already proven, in the predecessor.** One Consequences bullet above
+says the predecessor recorded live verification as outstanding and that "the first real
+ingest with an operator's Ubisoft account is the verification step". That step has since
+happened: the operator ingested the smallest title in their Ubisoft collection into the
+archived GameDepot. Corroborating code, read from the archive at `1d7a752`:
+`server/server/api/admin/depot/ubisoft/ingest.post.ts` calls
+`queueLocalUbisoftIngest` from `utils/depot/ingest-queue`, and
+`server/scripts/probe-ubisoft-demux.ts` walks the whole live chain — ownership init, owned
+games, manifests, ownership signature and token, `download_service` init, signed file URLs.
+What is *not* in the repository is a record of the completed run itself: a finished ingest
+lives in the instance's database and depot, not in the source tree, so the outcome is
+operator-reported while the route is code-verified. Treat the demux path as proven, not as
+untested.
+
+**The port drifted in three places, all in the server layer.** The package implements what
+this ADR decided; the handlers do not reach it. Each fix already exists and is called
+nowhere:
+
+- **2FA is a dead end.** `handleUbisoftConnect` discards the challenge ticket and redirects
+  with a `2fa required` flash, and its own comment calls carrying the ticket "out of
+  scope". This ADR decided 2FA is "a first-class interactive step". The completing call,
+  `CompleteUbisoftTwoFactor` (`internal/store/ubisoft/client.go`), is implemented with the
+  `ubi_2fa_v1 t=` header and unit-tested, but nothing in `internal/server` calls it. Since
+  Ubisoft challenges most accounts, connect cannot succeed for them.
+- **Sessions are never renewed.** `ubisoftClient` builds a client and returns, while
+  `gogClient` and `epicClient` both wrap the same call in `renewIfExpiring`. The
+  connection is stored with a 24-hour expiry, and both
+  `RefreshUbisoftSession` and `LoginUbisoftWithRememberTicket` (the `rm_v1 t=` route this
+  ADR's credential sealing was designed around) are unreferenced. A connection that
+  succeeds therefore becomes a permanent "needs sign-in" a day later.
+- **Ingest does not ingest.** `handleUbisoftIngest` creates the game, upserts a store
+  product with no build or digest, writes a `store_client` recipe and redirects
+  `registered`. `Client.Acquire`, which performs the demux acquisition this ADR exists to
+  author, is unreachable from the dashboard — so the one capability the predecessor proved
+  is the one the current UI cannot invoke.
+
+Consequences of the drift, stated plainly: Ubisoft is today a **register-only** storefront
+in this codebase, which is what ADR-0013 permits for a provider that cannot deliver
+content — but Ubisoft *can* deliver content, so the accurate description is an unfinished
+port rather than a deliberate limitation. Closing these three gaps is implementation work
+against an accepted decision, not a new one.
+
+Provenance, restated because it was asked: the schemas came from
+`claabs/uplay-install-reverse` (install-manifest) and
+`YoobieRE/ubisoft-demux-node` (demux socket, download service, ownership), both MIT, per
+`backend/proto/ubisoft/PROVENANCE.md`. The predecessor's own architecture additionally
+names `Starkka15/Optima` as an architecture reference only.
