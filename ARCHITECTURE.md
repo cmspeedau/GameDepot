@@ -23,26 +23,13 @@ tree rather than a constraint to obey.
 5. **Small client contract.** The desktop calls a narrow API with one credential type.
 6. **Fail closed.** Missing keys, bad hashes, unknown paths and expired tokens are
    errors, not warnings.
-7. **A storefront earns its connector.** A provider is only listed for ingest when its
-   public API returns all three of: what the account owns, a build manifest identifying
-   that ownership, and content the instance can fetch. Anything less is registered as a
-   `store_client` game with no build, or left out. The test is applied to documented,
-   authenticated endpoints only — a route that requires the launcher's own session, or
-   that only exists on the user's machine, is not an API this server may depend on.
-
-   Battle.net is the worked example, assessed 2026-12-10. No public Blizzard endpoint
-   returns a build, manifest or download URL. The Streaming Provider Service is
-   `GET /streaming/titles` answering `{titles: [{id, name}]}` behind a
-   `streaming.titles` scope described as reserved for cloud-gaming partners, and the
-   app credentials are per-registration, not a public client id like Epic's or GOG's.
-   The launcher's own Agent API does expose `install_dir`, `installed` and
-   `local_version`, but it binds `127.0.0.1` on Windows, hands out a session token, and
-   authorises callers by digital signature and process id — so it is the desktop reading
-   its own machine, never the server reaching a storefront. It therefore fails the test
-   above: at most it could register titles, and only with a registered app plus partner
-   scope. Undocumented routes such as `account.battle.net/api/games-and-subs` exist but
-   Blizzard states only developer-portal endpoints are public, so they are out of scope
-   here regardless of whether they work.
+7. **A storefront earns its connector.** A provider is listed for ingest only when a
+   public, authenticated API returns all three of: what the account owns, a build
+   manifest identifying that ownership, and content the instance can fetch. Anything
+   less is registered as a `store_client` game with no build, or not offered at all.
+   Undocumented routes are not a basis for a connector (ADR-0013). Battle.net is the
+   worked example and is not a connector: nothing public returns a build or content, and
+   the launcher's own API is signature-gated to the machine it runs on.
 
 ## 2. Runtime topology
 
@@ -528,7 +515,6 @@ directory or a malformed `EXTERNAL_URL` is fatal with a specific message.
   prefix, but it does not read the recipe endpoint, no admin can create a recipe without
   SQL, and handoff's process tracking does not exist. Emulator helpers remain v2.
 - Store ingestion and cloud saves arrive in phase 7.
-- Battle.net has no connector: it fails principle 7. Nothing public returns a build,
-  manifest or download URL, and the launcher's local API is signature-gated to that
-  machine. Recorded so the question is not re-opened without new evidence.
+- Battle.net has no connector: it fails principle 7, per ADR-0013. Recorded so the
+  question is not re-opened without new evidence.
 - Windows and Linux are the first desktop targets. macOS is not tested.
