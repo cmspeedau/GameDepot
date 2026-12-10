@@ -135,7 +135,16 @@ func TestCreateUbisoftSessionChallengeRetry(t *testing.T) {
 }
 
 func TestGetUbisoftOwnedTitles(t *testing.T) {
+	seen := map[string]string{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The gateway checks the app id, the ticket and the mere presence of a session
+		// id, and the stub used to ignore all three — which is how a port that sent the
+		// launcher's app id here shipped until Ubisoft answered 401
+		// UNAUTHORIZED_APPLICATION on a live account.
+		seen["appid"] = r.Header.Get("Ubi-AppId")
+		seen["auth"] = r.Header.Get("Authorization")
+		seen["session"] = r.Header.Get("Ubi-SessionId")
+		seen["platform"] = r.Header.Get("Ubi-RequestedPlatformType")
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"data": map[string]any{
@@ -158,6 +167,21 @@ func TestGetUbisoftOwnedTitles(t *testing.T) {
 	}
 	if len(titles) != 2 || titles[0].SpaceID != "sp-1" || titles[1].Name != "Game Two" {
 		t.Fatalf("titles = %+v", titles)
+	}
+	// The sessions app id, not the launcher's: Ubisoft rejects 3ad0af50 here with
+	// UNAUTHORIZED_APPLICATION, and the predecessor sent the session id to this gateway.
+	if seen["appid"] != ubiSessionAppID {
+		t.Errorf("Ubi-AppId = %q, want the sessions app id %q", seen["appid"], ubiSessionAppID)
+	}
+	if seen["auth"] != "Ubi_v1 t=tkt" {
+		t.Errorf("Authorization = %q", seen["auth"])
+	}
+	// Ubisoft assigns no meaning to the session id's value; its presence is what is checked.
+	if len(seen["session"]) < 30 {
+		t.Errorf("Ubi-SessionId = %q, want a generated uuid", seen["session"])
+	}
+	if seen["platform"] != "uplaypc" {
+		t.Errorf("Ubi-RequestedPlatformType = %q", seen["platform"])
 	}
 }
 

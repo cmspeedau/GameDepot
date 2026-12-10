@@ -33,7 +33,16 @@ import (
 )
 
 const (
-	ubiAppID        = "3ad0af50-b1e5-4e5f-8c69-b1b17d3a4e9a"
+	// One app id for every HTTP call, including the GraphQL ownership gateway.
+	//
+	// The widely published Ubisoft Connect PC client id, 3ad0af50-b1e5-4e5f-8c69-b1b17d3a4e9a,
+	// is what the desktop launcher sends, and ADR-0011 recorded it as a second constant with
+	// its own role. It is not accepted here: on 2026-12-10 a live library fetch answered 401
+	// with `Application "3ad0af50-…" is unauthorized` / UNAUTHORIZED_APPLICATION. The
+	// predecessor's getUbisoftOwnedTitles sent UBISOFT_SESSION_APP_ID to the same gateway, and
+	// the demux socket carries no app id at all (its protobuf authenticates as "uplay_pc"),
+	// so nothing in this flow needs the launcher value. It is deliberately not kept as a
+	// constant: an unused id that Ubisoft has just rejected invites reuse.
 	ubiSessionAppID = "f68a4bb5-608a-4ff2-8123-be8ef797e0a6"
 	ubiLoginUA      = "GameDepot/1.0 (Ubisoft Connect sessions API)"
 	ubiSessionsURL  = "https://public-ubiservices.ubi.com/v3/profiles/sessions"
@@ -371,7 +380,7 @@ func GetUbisoftOwnedTitles(ctx context.Context, cfg Config, ticket string) ([]Ub
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Ubi-AppId", ubiAppID)
+	req.Header.Set("Ubi-AppId", ubiSessionAppID)
 	req.Header.Set("Ubi-RequestedPlatformType", "uplaypc")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Ubi_v1 t="+ticket)
