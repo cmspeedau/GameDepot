@@ -106,10 +106,19 @@ tracked.
 
 ## References
 
-- https://community.developer.battle.net/documentation/streaming-provider-service (SPA shell; not machine-readable 2026-12-10)
-- https://community.developer.battle.net/documentation/battle-net/oauth-apis (SPA shell; not machine-readable 2026-12-10)
-- https://raw.githubusercontent.com/FuzzyStatic/blizzard/main/sps.go and https://raw.githubusercontent.com/FuzzyStatic/blizzard/main/sps/sps.go (endpoint path, scopes, response fields)
-- https://wowdev.wiki/Agent (Agent HTTP API: port, token, signature and PID authorisation, `/game/{product}` fields)
-- https://us.forums.blizzard.com/en/blizzard/t/fetching-a-users-owned-games/53759 (only portal endpoints are public; others may breach ToS)
-- ADR-0011 Ubisoft ingestion, and the vendored protocol schemas — the contrast case: a storefront that does have a content route
-- ADR-0012 Launch posture and DRM: no circumvention, two modes
+- `community.developer.battle.net/documentation/streaming-provider-service` and
+  `.../battle-net/oauth-apis` — both are Angular SPA shells returning 3,632 bytes of
+  markup with no documentation text, unreadable programmatically on 2026-12-10.
+- `FuzzyStatic/blizzard` — `sps.go` for the endpoint path and scopes, `sps/sps.go` for
+  the response struct (`titles` of `id`, `name`). Maintained third-party client; the
+  nearest thing to a machine-readable statement of the shape.
+- `wowdev.wiki/Agent` — reverse-engineered notes on the launcher's local API: default
+  port, `GET /agent` token, signature and process-id authorisation, and the
+  `/game/{product}` fields.
+- `us.forums.blizzard.com` thread "Fetching a user's owned games" (id 53759) — only
+  developer-portal endpoints are public; others may breach the ToS.
+- ADR-0009 (the archive as specification), ADR-0010 (GOG platform handling), ADR-0011
+  (Ubisoft ingestion — the contrast case, a storefront that does have a content route),
+  ADR-0012 (launch posture and DRM).
+- `internal/store/store.go` (`store.Provider`), `internal/store/epic/epic.go:43` and
+  `internal/store/gog/gog.go:39` (embedded public client ids).
