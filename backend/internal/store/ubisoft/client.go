@@ -19,7 +19,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -494,7 +496,7 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 	if err != nil {
 		return store.Result{}, err
 	}
-	manifestBytes, err := fetchUbisoftBytes(ctx, c.http, manifestURLs[0])
+	manifestBytes, err := fetchUbisoftAny(ctx, c.http, manifestURLs[0])
 	if err != nil {
 		return store.Result{}, err
 	}
@@ -533,7 +535,7 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 				lastErr = err
 				continue
 			}
-			raw, err := fetchUbisoftBytes(ctx, c.http, urls[0])
+			raw, err := fetchUbisoftAny(ctx, c.http, urls[0])
 			if err != nil {
 				lastErr = err
 				continue
@@ -616,6 +618,32 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 	}, nil
 }
 
+// ubiURLRef describes a download URL without its credential.
+//
+// Ubisoft signs every slice and manifest URL with a `_tkn_` query carrying an expiry, an ACL
+// and an HMAC — a bearer grant for that object. An error that interpolates the whole URL
+// writes that grant into the container log and onto the task page, where anyone with read
+// access can fetch the file. Scheme, host and path still say which CDN and which object
+// failed, which is all the diagnosis needs.
+func ubiURLRef(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "(unreadable URL)"
+	}
+	return u.Scheme + "://" + u.Host + u.Path
+}
+
+// errorExcerpt is the first line of an upstream error body, shortened. Ubisoft's CDNs answer
+// a plain page; enough to tell "not found" from "forbidden" is all that is useful, and a
+// whole document in an error string buries the cause.
+func errorExcerpt(body []byte) string {
+	s := strings.Join(strings.Fields(string(body)), " ")
+	if len(s) > 120 {
+		return s[:120] + "…"
+	}
+	return s
+}
+
 func fetchUbisoftBytes(ctx context.Context, hc *http.Client, url string) ([]byte, error) {
 	if hc == nil {
 		hc = http.DefaultClient
@@ -631,9 +659,35 @@ func fetchUbisoftBytes(ctx context.Context, hc *http.Client, url string) ([]byte
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, fmt.Errorf("ubisoft: fetch %s: %d %s", url, resp.StatusCode, strings.TrimSpace(string(b)))
+		return nil, fmt.Errorf("ubisoft: fetch %s: %d %s", ubiURLRef(url), resp.StatusCode, errorExcerpt(b))
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 512<<20))
+}
+
+// fetchUbisoftAny tries each URL Ubisoft offered for one object until one serves it.
+//
+// The mint response carries mirrors precisely so a client can move on when a host is dead;
+// taking only the first turns one bad edge server into a failed ingest. The attempt number
+// is logged rather than the URL, because the URL's query is the credential.
+func fetchUbisoftAny(ctx context.Context, hc *http.Client, urls []string) ([]byte, error) {
+	if len(urls) == 0 {
+		return nil, errors.New("ubisoft: no download URL offered")
+	}
+	var lastErr error
+	for i, u := range urls {
+		body, err := fetchUbisoftBytes(ctx, hc, u)
+		if err == nil {
+			if i > 0 {
+				slog.InfoContext(ctx, "ubisoft object served by a later mirror",
+					"attempt", i+1, "offered", len(urls))
+			}
+			return body, nil
+		}
+		lastErr = err
+		slog.WarnContext(ctx, "ubisoft mirror failed, trying the next offered",
+			"attempt", i+1, "offered", len(urls), "err", err)
+	}
+	return nil, lastErr
 }
 
 func decompressUbisoftSlice(body []byte) ([]byte, error) {

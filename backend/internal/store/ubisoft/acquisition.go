@@ -221,7 +221,16 @@ func (a *UbisoftAcquisitionClient) OpenDownloads(ctx context.Context, productID 
 }
 
 // MintUrls returns signed URLs for the given CDN-relative paths (positional).
-func (s *UbisoftDownloadSession) MintUrls(ctx context.Context, paths []string) ([]string, error) {
+// MintUrls returns, for each requested path, every download URL Ubisoft offered for it, in
+// the order offered.
+//
+// Two mistakes the live service exposed. The previous version read `downloadUrls[0]` of each
+// response, while the predecessor indexed `downloadUrls[i]` positionally per path — so when
+// the service answers with one response carrying one entry per path, every path after the
+// first would have been handed the wrong object's URL. And it kept a single URL per path,
+// discarding the mirrors in the same message, which turns one dead CDN host into a failed
+// ingest instead of a retry against the next.
+func (s *UbisoftDownloadSession) MintUrls(ctx context.Context, paths []string) ([][]string, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -248,20 +257,41 @@ func (s *UbisoftDownloadSession) MintUrls(ctx context.Context, paths []string) (
 	if urlRsp == nil {
 		return nil, fmt.Errorf("ubisoft: url response missing")
 	}
-	out := make([]string, len(paths))
-	for i, ur := range urlRsp.GetUrlResponses() {
-		if i >= len(out) {
-			break
-		}
-		dus := ur.GetDownloadUrls()
-		if len(dus) > 0 && len(dus[0].GetUrls()) > 0 {
-			out[i] = dus[0].GetUrls()[0]
-		}
-	}
+	out := urlCandidatesPerPath(urlRsp, paths)
 	for i := range out {
-		if out[i] == "" {
+		if len(out[i]) == 0 {
 			return nil, fmt.Errorf("ubisoft: no url returned for path %s", paths[i])
 		}
 	}
 	return out, nil
+}
+
+// urlCandidatesPerPath maps a UrlRsp onto one list of URLs per requested path.
+//
+// Split out from the socket round trip so the mapping is testable: getting it wrong is
+// silent, because a well-formed URL for the *wrong* object mints and returns 200 for a
+// while, and a positional off-by-one looks identical to a dead mirror.
+func urlCandidatesPerPath(urlRsp *downloadservicepb.UrlRsp, paths []string) [][]string {
+	out := make([][]string, len(paths))
+	if urlRsp == nil {
+		return out
+	}
+	responses := urlRsp.GetUrlResponses()
+	// One response carrying one entry per path is the shape the predecessor indexed as
+	// downloadUrls[index]; one response per path is what a single-path request returns.
+	if len(responses) == 1 && len(responses[0].GetDownloadUrls()) == len(paths) {
+		for i, du := range responses[0].GetDownloadUrls() {
+			out[i] = append(out[i], du.GetUrls()...)
+		}
+		return out
+	}
+	for i, ur := range responses {
+		if i >= len(out) {
+			break
+		}
+		for _, du := range ur.GetDownloadUrls() {
+			out[i] = append(out[i], du.GetUrls()...)
+		}
+	}
+	return out
 }
