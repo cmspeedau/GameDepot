@@ -167,7 +167,7 @@ func (d *DemuxSocket) Request(ctx context.Context, build func(requestID uint32) 
 		d.mu.Lock()
 		delete(d.pending, id)
 		d.mu.Unlock()
-		return nil, fmt.Errorf("ubisoft: demux request %d timed out", id)
+		return nil, fmt.Errorf("ubisoft: demux request %d timed out: %w", id, ErrDemuxStalled)
 	case <-ctx.Done():
 		d.mu.Lock()
 		delete(d.pending, id)

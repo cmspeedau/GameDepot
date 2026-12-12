@@ -8,7 +8,9 @@ package ubisoft
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -220,17 +222,12 @@ func (a *UbisoftAcquisitionClient) OpenDownloads(ctx context.Context, productID 
 	return &UbisoftDownloadSession{client: a.client, connID: connID, productID: productID}, nil
 }
 
-// MintUrls returns signed URLs for the given CDN-relative paths (positional).
-// MintUrls returns, for each requested path, every download URL Ubisoft offered for it, in
-// the order offered.
+// MintUrlBatch mints signed URLs for many paths in one service request.
 //
-// Two mistakes the live service exposed. The previous version read `downloadUrls[0]` of each
-// response, while the predecessor indexed `downloadUrls[i]` positionally per path — so when
-// the service answers with one response carrying one entry per path, every path after the
-// first would have been handed the wrong object's URL. And it kept a single URL per path,
-// discarding the mirrors in the same message, which turns one dead CDN host into a failed
-// ingest instead of a retry against the next.
-func (s *UbisoftDownloadSession) MintUrls(ctx context.Context, paths []string) ([][]string, error) {
+// Unlike MintUrls it does not fail because one path in the batch came back empty: the caller
+// falls back to the per-slice candidate walk for just those. One bad path must not cost a
+// hundred good ones, because the batch exists to keep the socket quiet.
+func (s *UbisoftDownloadSession) MintUrlBatch(ctx context.Context, paths []string) ([][]string, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -245,19 +242,97 @@ func (s *UbisoftDownloadSession) MintUrls(ctx context.Context, paths []string) (
 	}
 	rsp, err := s.client.ServiceRequest(ctx, s.connID, upstream)
 	if err != nil {
-		// one retry on stall
-		time.Sleep(1500 * time.Millisecond)
-		rsp, err = s.client.ServiceRequest(ctx, s.connID, upstream)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
-	drsp := rsp.(*downloadservicepb.Rsp)
+	drsp, ok := rsp.(*downloadservicepb.Rsp)
+	if !ok {
+		return nil, fmt.Errorf("ubisoft: download service answered with a %T", rsp)
+	}
 	urlRsp := drsp.GetUrlRsp()
 	if urlRsp == nil {
 		return nil, fmt.Errorf("ubisoft: url response missing")
 	}
-	out := urlCandidatesPerPath(urlRsp, paths)
+	return urlCandidatesPerPath(urlRsp, paths), nil
+}
+
+// batchMinter is the mint operation mintSliceUrls drives, so the batching and the recovery are
+// testable without a live demux socket.
+type batchMinter func(ctx context.Context, paths []string) ([][]string, error)
+
+// mintSliceUrls mints every unique slice path in batches of size and returns them keyed by path.
+//
+// The demux socket is a single serialised request/response channel. Minting one path per slice
+// cost 1854 round trips on a 3.4 GB title — most of a 42-minute run — until the service stopped
+// answering at request 1810 and the whole acquisition was lost. Batching makes that ~19 requests,
+// and a stalled batch is recoverable: reopen builds a fresh minter and the batch is asked again
+// instead of ending the run.
+func mintSliceUrls(ctx context.Context, mint batchMinter, paths []string, size int,
+	reopen func(context.Context) (batchMinter, error)) (map[string][]string, error) {
+	if size <= 0 {
+		size = ubisoftMintBatch
+	}
+	out := make(map[string][]string, len(paths))
+	requests := 0
+	for start := 0; start < len(paths); start += size {
+		end := start + size
+		if end > len(paths) {
+			end = len(paths)
+		}
+		batch := paths[start:end]
+		got, err := mint(ctx, batch)
+		if err != nil && errors.Is(err, ErrDemuxStalled) && reopen != nil {
+			slog.WarnContext(ctx, "ubisoft download service stalled, re-opening and re-minting the batch",
+				"batch_start", start, "batch_size", len(batch), "err", err)
+			alt, rerr := reopen(ctx)
+			if rerr != nil {
+				return nil, fmt.Errorf("ubisoft: re-open after stalled mint at %d: %w", start, rerr)
+			}
+			mint = alt
+			got, err = mint(ctx, batch)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("ubisoft: mint batch %d-%d: %w", start, end, err)
+		}
+		requests++
+		for i, p := range batch {
+			if i < len(got) && len(got[i]) > 0 {
+				out[p] = got[i]
+			}
+		}
+	}
+	missing := len(paths) - len(out)
+	slog.InfoContext(ctx, "ubisoft slice urls minted",
+		"paths", len(paths), "minted", len(out), "missing", missing, "requests", requests)
+	return out, nil
+}
+
+// ubisoftMintBatch is how many slice paths go in one download-service request. The socket
+// serialises, so the count trades a larger reply against round trips: measured on Far Cry 3,
+// 1717 unique paths cost 1854 requests at one per path and 18 at this size.
+const ubisoftMintBatch = 100
+
+// MintUrls returns, for each requested path, every download URL Ubisoft offered for it, in
+// the order offered, and refuses a response that left any path without one.
+//
+// Two mistakes the live service exposed. The previous version read `downloadUrls[0]` of each
+// response, while the predecessor indexed `downloadUrls[i]` positionally per path — so when the
+// service answers with one response carrying one entry per path, every path after the first
+// would have been handed the wrong object's URL. And it kept a single URL per path, discarding
+// the mirrors in the same message, which turns one dead CDN host into a failed ingest instead of
+// a retry against the next.
+func (s *UbisoftDownloadSession) MintUrls(ctx context.Context, paths []string) ([][]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	out, err := s.MintUrlBatch(ctx, paths)
+	if err != nil {
+		// one retry on stall
+		time.Sleep(1500 * time.Millisecond)
+		out, err = s.MintUrlBatch(ctx, paths)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for i := range out {
 		if len(out[i]) == 0 {
 			return nil, fmt.Errorf("ubisoft: no url returned for path %s", paths[i])

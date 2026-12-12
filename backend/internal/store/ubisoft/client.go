@@ -474,7 +474,14 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 	if err != nil {
 		return store.Result{}, err
 	}
-	defer acq.Destroy()
+	// Tracked rather than deferred one-by-one: a stall recovery opens a second acquisition, and
+	// the demux socket holds a TCP connection that must not leak per recovery.
+	acquisitions := []*UbisoftAcquisitionClient{acq}
+	defer func() {
+		for _, a := range acquisitions {
+			a.Destroy()
+		}
+	}()
 
 	games, err := acq.ListOwnedGames(ctx)
 	if err != nil {
@@ -551,6 +558,45 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 		return store.Result{}, fmt.Errorf("ubisoft: staging: %w", err)
 	}
 
+	// Mint every slice URL before transferring anything. The demux socket is one serialised
+	// channel, and asking it for one path at a time cost 1854 round trips on a 3.4 GB title —
+	// most of a 42-minute run — until it stopped answering at request 1810 and the whole
+	// acquisition was lost with the tree already written. At a hundred paths per request the same
+	// title needs 18, and a stall is now a re-mintable batch rather than the end of the run.
+	unique := plan.UniqueSlices()
+	uniquePaths := make([]string, 0, len(unique))
+	for _, s := range unique {
+		uniquePaths = append(uniquePaths, s.CDNPath)
+	}
+	sliceURLs, err := mintSliceUrls(ctx,
+		func(ctx context.Context, paths []string) ([][]string, error) {
+			return session.MintUrlBatch(ctx, paths)
+		},
+		uniquePaths, ubisoftMintBatch,
+		func(ctx context.Context) (batchMinter, error) {
+			// A full reset, not just a new download connection: the stall may be the socket
+			// itself, and re-opening a service channel over a dead channel recovers nothing.
+			fresh, cerr := ConnectUbisoft(ctx, c.tokens.Ticket, false)
+			if cerr != nil {
+				return nil, fmt.Errorf("ubisoft: reconnect after stall: %w", cerr)
+			}
+			freshCreds, cerr := fresh.GetDownloadCredentials(ctx, game.ProductID)
+			if cerr == nil {
+				var reopened *UbisoftDownloadSession
+				reopened, cerr = fresh.OpenDownloads(ctx, game.ProductID, freshCreds)
+				if cerr == nil {
+					acquisitions = append(acquisitions, fresh)
+					session = reopened
+					return reopened.MintUrlBatch, nil
+				}
+			}
+			fresh.Destroy()
+			return nil, fmt.Errorf("ubisoft: re-establish download service after stall: %w", cerr)
+		})
+	if err != nil {
+		return store.Result{}, err
+	}
+
 	// Stream the build: each slice is decompressed straight into its file at its declared
 	// offset and hashed on the way past, so peak memory is one slice rather than one title.
 	// The previous shape held every decompressed slice in a map for the whole run and
@@ -588,7 +634,7 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 		opts.OnProgress(done, declared)
 	}
 	fetch := func(ctx context.Context, sl PlanSlice, f *os.File) (int64, error) {
-		return c.streamSlice(ctx, session, sl, f)
+		return c.streamSlice(ctx, session, sl, f, sliceURLs[sl.CDNPath])
 	}
 
 	for _, pf := range plan.Files {
@@ -751,14 +797,29 @@ func writeUbisoftFile(ctx context.Context, versionDir string, pf PlanFile, fetch
 	return nil
 }
 
-// streamSlice tries every CDN path candidate and every mirror Ubisoft offers for one slice,
-// streaming the first that verifies.
-func (c *Client) streamSlice(ctx context.Context, session *UbisoftDownloadSession, sl PlanSlice, f *os.File) (int64, error) {
+// streamSlice places one slice into f, trying the URL minted for it in the batch pass first and
+// only then walking the candidate directories, which re-mints per path.
+//
+// The order is the point: the batch pass keeps the socket out of the transfer, so a slice that
+// 404s costs one CDN request before the fallback, not a round trip per attempt.
+func (c *Client) streamSlice(ctx context.Context, session *UbisoftDownloadSession, sl PlanSlice, f *os.File, pre []string) (int64, error) {
+	var lastErr error
+	for _, u := range pre {
+		n, err := streamUbisoftSlice(ctx, c.http, u, sl.CDNPath, f, int64(sl.Offset), sl.VerifySha1)
+		if err == nil {
+			return n, nil
+		}
+		lastErr = err
+	}
+	if len(pre) > 0 {
+		slog.WarnContext(ctx, "ubisoft pre-minted url did not serve the slice, walking candidates",
+			"slice", sl.CDNPath, "err", lastErr)
+		lastErr = nil
+	}
 	paths, err := SliceCdnPathCandidates(sl.CDNPath)
 	if err != nil {
 		return 0, err
 	}
-	var lastErr error
 	for _, p := range paths {
 		urls, err := session.MintUrls(ctx, []string{p})
 		if err != nil {

@@ -10,6 +10,7 @@ package ubisoft
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -39,6 +40,11 @@ const (
 )
 
 const demuxRequestTimeout = 25 * time.Second
+
+// ErrDemuxStalled marks a request the service never answered, as opposed to one it refused.
+// The distinction is what makes recovery possible: a stall means the channel is dead and worth
+// re-opening, while a refusal means the request itself was wrong and re-sending only wastes time.
+var ErrDemuxStalled = errors.New("ubisoft: demux service timed out")
 
 type connState struct {
 	downstreamFactory func() proto.Message
@@ -209,7 +215,7 @@ func (c *DemuxClient) ServiceRequest(ctx context.Context, connID int, upstream p
 		return rsp, nil
 	case <-timer.C:
 		c.removePending(connID, reqID)
-		return nil, fmt.Errorf("ubisoft: demux service request %d timed out", reqID)
+		return nil, fmt.Errorf("ubisoft: demux service request %d timed out: %w", reqID, ErrDemuxStalled)
 	case <-ctx.Done():
 		c.removePending(connID, reqID)
 		return nil, ctx.Err()
