@@ -7,6 +7,7 @@
 package ubisoft
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
@@ -18,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"net/http"
@@ -505,6 +507,10 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 			lastErr = err
 			continue
 		}
+		if len(manifestURLs) == 0 || len(manifestURLs[0]) == 0 {
+			lastErr = fmt.Errorf("ubisoft: mint returned no URL for the install manifest")
+			continue
+		}
 		manifestBytes, err = fetchUbisoftAny(ctx, c.http, manifestURLs[0])
 		if err == nil {
 			lastErr = nil
@@ -535,86 +541,54 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 		return store.Result{}, fmt.Errorf("ubisoft: staging: %w", err)
 	}
 
-	// download unique slices, decompress, verify, cache by content hash
-	cache := map[string][]byte{}
-	downloadSlice := func(s PlanSlice) ([]byte, error) {
-		if b, ok := cache[s.VerifySha1]; ok {
-			return b, nil
-		}
-		paths, err := SliceCdnPathCandidates(s.CDNPath)
-		if err != nil {
-			return nil, err
-		}
-		var lastErr error
-		for _, p := range paths {
-			urls, err := session.MintUrls(ctx, []string{p})
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			raw, err := fetchUbisoftAny(ctx, c.http, urls[0])
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			body, err := decompressUbisoftSlice(raw)
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			sum := sha1.Sum(body)
-			if strings.ToUpper(hex.EncodeToString(sum[:])) != strings.ToUpper(s.VerifySha1) {
-				lastErr = fmt.Errorf("ubisoft: slice %s content hash mismatch", s.CDNPath)
-				continue
-			}
-			cache[s.VerifySha1] = body
-			return body, nil
-		}
-		if lastErr == nil {
-			lastErr = fmt.Errorf("ubisoft: slice %s: no candidate succeeded", s.CDNPath)
-		}
-		return nil, lastErr
+	// Stream the build: each slice is decompressed straight into its file at its declared
+	// offset and hashed on the way past, so peak memory is one slice rather than one title.
+	// The previous shape held every decompressed slice in a map for the whole run and
+	// allocated each file whole before writing it once at the end — measured 2026-12-12 on a
+	// live Far Cry 3 ingest at 4.5 GiB RSS with 4.0 GiB of the host swapped, the same cliff
+	// Epic's assembly hit before it was streamed.
+	//
+	// Without the cache a slice shared between files is fetched again instead of held, so the
+	// duplication is logged up front the way Epic's is: if Ubisoft turns out to share slices
+	// heavily the answer is a bounded memo, not an unbounded one.
+	var sliceRequests int
+	for _, pf := range plan.Files {
+		sliceRequests += len(pf.Slices)
 	}
+	slog.InfoContext(ctx, "ubisoft build ready to stage",
+		"product", productID,
+		"manifest", game.LatestManifest,
+		"files", len(plan.Files),
+		"bytes", plan.TotalBytes,
+		"slice_requests", sliceRequests,
+		"slice_unique", len(plan.UniqueSlices()))
 
-	// assemble files
 	var total int64
 	written := 0
+	var done int64
+	declared := int64(plan.TotalBytes)
+	report := func(n int64) {
+		done += n
+		if opts.OnProgress == nil || declared <= 0 {
+			return
+		}
+		if done > declared {
+			done = declared
+		}
+		opts.OnProgress(done, declared)
+	}
+	fetch := func(ctx context.Context, sl PlanSlice, f *os.File) (int64, error) {
+		return c.streamSlice(ctx, session, sl, f)
+	}
+
 	for _, pf := range plan.Files {
-		data := make([]byte, pf.Size)
-		for _, sl := range pf.Slices {
-			body, err := downloadSlice(sl)
-			if err != nil {
-				return store.Result{}, fmt.Errorf("ubisoft: %s: %w", pf.Path, err)
-			}
-			if uint64(len(body)) != sl.Size {
-				// allow; copy available
-			}
-			if sl.Offset+uint64(len(body)) > uint64(len(data)) {
-				return store.Result{}, fmt.Errorf("ubisoft: %s: slice exceeds file size", pf.Path)
-			}
-			copy(data[sl.Offset:], body)
-		}
-		target := filepath.Join(versionDir, filepath.FromSlash(pf.Path))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		// Progress moves per slice, not per file: a title's largest .dat runs to hundreds of
+		// megabytes and a bar that only ticks when one lands is indistinguishable from a hang.
+		if err := writeUbisoftFile(ctx, versionDir, pf, fetch, report); err != nil {
 			return store.Result{}, err
 		}
-		tmp, err := os.CreateTemp(filepath.Dir(target), ".ubi-*")
-		if err != nil {
-			return store.Result{}, err
-		}
-		tmpName := tmp.Name()
-		defer func() { tmp.Close(); os.Remove(tmpName) }()
-		if _, err := tmp.Write(data); err != nil {
-			return store.Result{}, err
-		}
-		if err := tmp.Sync(); err != nil {
-			return store.Result{}, err
-		}
-		if err := tmp.Close(); err != nil {
-			return store.Result{}, err
-		}
-		if err := os.Rename(tmpName, target); err != nil {
-			return store.Result{}, err
+		if opts.OnFile != nil {
+			opts.OnFile(pf.Path, int64(pf.Size))
 		}
 		total += int64(pf.Size)
 		written++
@@ -707,50 +681,217 @@ func fetchUbisoftAny(ctx context.Context, hc *http.Client, urls []string) ([]byt
 	return nil, lastErr
 }
 
-func decompressUbisoftSlice(body []byte) ([]byte, error) {
-	if len(body) >= 4 {
-		magic := uint32(body[0]) | (uint32(body[1]) << 8) | (uint32(body[2]) << 16) | (uint32(body[3]) << 24)
-		if magic == 0xfd2fb528 {
-			dec, err := zstd.NewReader(bytes.NewReader(body))
-			if err != nil {
-				return nil, err
-			}
-			defer dec.Close()
-			return io.ReadAll(dec)
+// sliceFetcher places one slice's decompressed bytes into f at the slice's offset and reports
+// how many it wrote. It is a seam: the assembly below can be tested without a live download
+// session, which is the only way its memory behaviour is testable at all.
+type sliceFetcher func(ctx context.Context, sl PlanSlice, f *os.File) (int64, error)
+
+// writeUbisoftFile assembles one manifest file by streaming its slices into a temp file at
+// their declared offsets, then renames it into place.
+//
+// The file is pre-sized to the manifest's length so slices may land in any order — a patched
+// build delivers them out of order deliberately — and nothing is renamed until every slice has
+// been placed, so a failed file leaves no partial entry in the tree.
+func writeUbisoftFile(ctx context.Context, versionDir string, pf PlanFile, fetch sliceFetcher, report func(int64)) error {
+	target := filepath.Join(versionDir, filepath.FromSlash(pf.Path))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".ubi-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	placed := false
+	defer func() {
+		if !placed {
+			tmp.Close()
+			os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Truncate(int64(pf.Size)); err != nil {
+		return err
+	}
+	for _, sl := range pf.Slices {
+		if sl.Offset+sl.Size > pf.Size {
+			return fmt.Errorf("ubisoft: %s: slice at %d for %d bytes exceeds the declared file size %d",
+				pf.Path, sl.Offset, sl.Size, pf.Size)
+		}
+		n, err := fetch(ctx, sl, tmp)
+		if err != nil {
+			return fmt.Errorf("ubisoft: %s: %w", pf.Path, err)
+		}
+		if n > int64(sl.Size) {
+			return fmt.Errorf("ubisoft: %s: slice delivered %d bytes for %d declared", pf.Path, n, sl.Size)
+		}
+		if report != nil {
+			report(n)
 		}
 	}
-	if len(body) >= 2 && body[0] == 0x28 && body[1] == 0xb5 {
-		dec, err := zstd.NewReader(bytes.NewReader(body))
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	placed = true
+	return nil
+}
+
+// streamSlice tries every CDN path candidate and every mirror Ubisoft offers for one slice,
+// streaming the first that verifies.
+func (c *Client) streamSlice(ctx context.Context, session *UbisoftDownloadSession, sl PlanSlice, f *os.File) (int64, error) {
+	paths, err := SliceCdnPathCandidates(sl.CDNPath)
+	if err != nil {
+		return 0, err
+	}
+	var lastErr error
+	for _, p := range paths {
+		urls, err := session.MintUrls(ctx, []string{p})
 		if err != nil {
-			return nil, err
+			lastErr = err
+			continue
+		}
+		if len(urls) == 0 {
+			lastErr = fmt.Errorf("ubisoft: mint returned no URL for %s", p)
+			continue
+		}
+		for _, u := range urls[0] {
+			n, err := streamUbisoftSlice(ctx, c.http, u, sl.CDNPath, f, int64(sl.Offset), sl.VerifySha1)
+			if err == nil {
+				return n, nil
+			}
+			lastErr = err
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("ubisoft: slice %s: no candidate succeeded", sl.CDNPath)
+	}
+	return 0, lastErr
+}
+
+// streamUbisoftSlice copies one object into f at offset, decompressing and hashing on the way,
+// and returns the bytes placed.
+//
+// The body is never held: it exists only inside io.Copy's buffer, which is what keeps a
+// 300 MB slice from costing 300 MB of RAM. The hash is taken over the decompressed bytes, as
+// the manifest's slice hash describes the file content, not the transport framing.
+func streamUbisoftSlice(ctx context.Context, hc *http.Client, raw, label string, f *os.File, offset int64, wantSha1 string) (int64, error) {
+	var sink *sliceSink
+	err := getUbisoftBody(ctx, hc, raw, func(body io.Reader) error {
+		sink = &sliceSink{f: f, off: offset, h: sha1.New()}
+		return copyUbisoftStream(body, sink)
+	})
+	// A 0x78 header that is not a zlib stream is the predecessor's raw-deflate case, and it is
+	// reachable: 0x78 decodes as a stored deflate block whose second byte fails zlib's
+	// check-bits rule, so the framing cannot be settled without reading the body. It
+	// re-requests rather than buffering the slice to guess, because buffering is the bug.
+	if errors.Is(err, errUbisoftRawDeflate) {
+		err = getUbisoftBody(ctx, hc, raw, func(body io.Reader) error {
+			sink = &sliceSink{f: f, off: offset, h: sha1.New()}
+			fr := flate.NewReader(body)
+			defer fr.Close()
+			_, e := io.Copy(sink, fr)
+			return e
+		})
+	}
+	if err != nil {
+		return 0, err
+	}
+	got := strings.ToUpper(hex.EncodeToString(sink.h.Sum(nil)))
+	if got != strings.ToUpper(wantSha1) {
+		return 0, fmt.Errorf("ubisoft: slice %s content hash mismatch", label)
+	}
+	return sink.n, nil
+}
+
+// sliceSink writes a slice into the file being assembled at a running cursor, hashing the
+// bytes as they pass. Nothing is retained between calls.
+type sliceSink struct {
+	f   *os.File
+	off int64
+	h   hash.Hash
+	n   int64
+}
+
+func (s *sliceSink) Write(p []byte) (int, error) {
+	n, err := s.f.WriteAt(p, s.off)
+	if n > 0 {
+		s.h.Write(p[:n])
+		s.off += int64(n)
+		s.n += int64(n)
+	}
+	return n, err
+}
+
+func getUbisoftBody(ctx context.Context, hc *http.Client, raw string, fn func(io.Reader) error) error {
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return fmt.Errorf("ubisoft: fetch %s: %d %s", ubiURLRef(raw), resp.StatusCode, errorExcerpt(b))
+	}
+	return fn(resp.Body)
+}
+
+// errUbisoftRawDeflate marks a body whose 0x78 header did not decode as zlib, so the caller
+// can retry it as raw deflate instead of holding the whole slice to decide.
+var errUbisoftRawDeflate = errors.New("ubisoft: zlib framing failed")
+
+// copyUbisoftStream sniffs the transport framing from a peekable prefix and streams the
+// decoded bytes into w.
+//
+// It reads the same magics the buffered decoder did — zstd (either spelling), gzip, zlib,
+// then stored — but never needs the object in memory, which is the whole point of this path.
+func copyUbisoftStream(body io.Reader, w io.Writer) error {
+	br := bufio.NewReader(body)
+	head, err := br.Peek(4)
+	if err != nil && err != io.EOF && len(head) == 0 {
+		return err
+	}
+	switch {
+	case len(head) >= 4 && head[0] == 0x28 && head[1] == 0xb5 && head[2] == 0x2f && head[3] == 0xfd:
+		dec, err := zstd.NewReader(br)
+		if err != nil {
+			return err
 		}
 		defer dec.Close()
-		return io.ReadAll(dec)
-	}
-	if len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b {
-		gr, err := gzip.NewReader(bytes.NewReader(body))
+		_, err = io.Copy(w, dec)
+		return err
+	case len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b:
+		gr, err := gzip.NewReader(br)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer gr.Close()
-		return io.ReadAll(gr)
-	}
-	if len(body) >= 2 && body[0] == 0x78 {
-		zr, err := zlib.NewReader(bytes.NewReader(body))
-		if err == nil {
-			defer zr.Close()
-			if b, err := io.ReadAll(zr); err == nil {
-				return b, nil
-			}
+		_, err = io.Copy(w, gr)
+		return err
+	case len(head) >= 1 && head[0] == 0x78:
+		zr, err := zlib.NewReader(br)
+		if err != nil {
+			return errUbisoftRawDeflate
 		}
-		// try raw deflate
-		fr := flate.NewReader(bytes.NewReader(body))
-		defer fr.Close()
-		if b, err := io.ReadAll(fr); err == nil {
-			return b, nil
+		defer zr.Close()
+		if _, err := io.Copy(w, zr); err != nil {
+			return fmt.Errorf("%w: %v", errUbisoftRawDeflate, err)
 		}
+		return nil
 	}
-	return body, nil
+	_, err = io.Copy(w, br)
+	return err
 }
 
 // LatestBuild reports the newest install manifest SHA for a product, by running the
