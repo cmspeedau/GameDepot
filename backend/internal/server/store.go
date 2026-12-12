@@ -417,10 +417,18 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 	})
 }
 
-// handleUbisoftIngest registers an owned Ubisoft title as a store_client game.
-// Ubisoft titles launch through the Ubisoft Connect client, so no files are
-// acquired into the depot: the title is recorded in the catalog with a
-// store_client runner recipe pointing at the Ubisoft provider.
+// handleUbisoftIngest acquires a title's files into the depot and keeps launching as a
+// Connect handoff.
+//
+// Two accepted decisions meet here, and the previous handler implemented only one of them.
+// ADR-0011 made the demux socket the acquisition route, so the bytes belong in the depot like
+// any GOG or Epic release; ADR-0012 says a title whose DRM expects its storefront stays
+// `store_client`, and Ubisoft is exactly that case even once GameDepot holds the files. The
+// old version created a game, a store product with no build or digest, and the handoff recipe,
+// and never called Client.Acquire — the one capability ADR-0011 exists to author.
+//
+// So: ingest first, then write the handoff recipe against the game the ingest produced. The
+// recipe is not written instead of content any more, and content does not replace the recipe.
 func (s *Server) handleUbisoftIngest(c *gin.Context) {
 	if !s.storeEnabled(c) {
 		return
@@ -439,66 +447,90 @@ func (s *Server) handleUbisoftIngest(c *gin.Context) {
 	if platform == "" {
 		platform = "windows"
 	}
-
-	ctx := c.Request.Context()
-	// Reuse an existing mapping if this product was registered before.
-	product, err := s.db.GetStoreProduct(ctx, db.GetStoreProductParams{Provider: "ubisoft", ProductID: productID, Platform: platform})
-	hadProduct := err == nil
-	var gameID uuid.UUID
-	if hadProduct && product.GameID.Valid {
-		if _, err := s.db.GetGameByID(ctx, product.GameID); err == nil {
-			gameID = uuid.UUID(product.GameID.Bytes)
-		}
-	}
-	if gameID == uuid.Nil {
-		gameID = uuid.New()
-		slug := ingest.Slugify(title)
-		if _, err := s.db.CreateGame(ctx, db.CreateGameParams{
-			ID:   pgtype.UUID{Bytes: gameID, Valid: true},
-			Slug: slug,
-			Name: title,
-		}); err != nil {
-			c.Redirect(http.StatusFound, "/dashboard/stores?flash=register+failed")
-			return
-		}
+	switch platform {
+	case "windows", "macos", "linux":
+	default:
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash="+urlEscape("unsupported platform: "+platform))
+		return
 	}
 
-	// Record the store product mapping (no build/digest; the client owns the files).
-	productRowID := uuid.New()
-	if product.ID.Valid {
-		productRowID = uuid.UUID(product.ID.Bytes)
+	client, _, ok := s.ubisoftClient(c.Request.Context())
+	if !ok {
+		c.Redirect(http.StatusFound, "/dashboard/stores?flash=no+ubisoft+connection")
+		return
 	}
-	_, _ = s.db.UpsertStoreProduct(ctx, db.UpsertStoreProductParams{
-		ID:        pgtype.UUID{Bytes: productRowID, Valid: true},
-		Provider:  "ubisoft",
-		ProductID: productID,
-		GameID:    pgtype.UUID{Bytes: gameID, Valid: true},
-		Title:     title,
-		Platform:  platform,
-	})
+	// The task runs after this handler returns, when the request context has been
+	// recycled, so everything it reads is copied out first.
+	force := c.PostForm("force") == "1"
+	publisherID := pgtype.UUID{Bytes: sess.UserID, Valid: true}
 
-	// Create a store_client runner recipe pointing at the Ubisoft client.
+	task := s.tasks.StartFor("ingest", "ubisoft:"+productID+":"+platform, sess.UserID,
+		func(ctx context.Context, t *tasks.Task) error {
+			t.AppendLog(fmt.Sprintf("acquiring Ubisoft product %s (%s)", productID, platform))
+			result, err := s.ingestSvc.Run(ctx, client, ingest.Options{
+				Provider:    "ubisoft",
+				ProductID:   productID,
+				Title:       title,
+				Platform:    platform,
+				StagingRoot: s.stagingRoot(),
+				DepotRoot:   s.depotRoot(),
+				PublisherID: publisherID,
+				Force:       force,
+				Progress: func(done, total int64) {
+					if total > 0 {
+						t.SetProgress(float64(done) / float64(total))
+					}
+				},
+				OnFile: func(path string, size int64) {
+					t.RecordFile(path, size)
+				},
+			})
+			if err != nil {
+				if errors.Is(err, store.ErrReauth) {
+					s.markStoreConnectionError(ctx, "ubisoft")
+				}
+				return err
+			}
+			// The content is GameDepot's now; the launch is still Connect's. Written after
+			// the release exists so a failed acquisition leaves no half-purpose recipe.
+			if err := s.ensureUbisoftHandoff(ctx, result.GameID); err != nil {
+				slog.WarnContext(ctx, "ubisoft handoff recipe not written",
+					"game", result.GameID.String(), "err", err)
+				t.AppendLog("warning: release published but the store_client recipe failed: " + err.Error())
+			}
+			if result.Reused {
+				t.AppendLog("already current at build " + result.BuildID)
+				return nil
+			}
+			t.AppendLog(fmt.Sprintf("published %s (%d files, %d bytes)", result.Digest, result.Files, result.Bytes))
+			t.AppendLog("launches through Ubisoft Connect (store_client)")
+			t.AppendLog("game: /dashboard/games/" + result.GameID.String())
+			return nil
+		})
+	c.Redirect(http.StatusFound, "/dashboard/tasks/"+task.ID.String())
+}
+
+// ensureUbisoftHandoff makes sure the game launches through Ubisoft Connect, without
+// overwriting a recipe an operator has customised. An existing recipe is left alone even if
+// its runner is not store_client: someone may have set up a prefix deliberately, and an
+// ingest must not undo that choice as a side effect.
+func (s *Server) ensureUbisoftHandoff(ctx context.Context, gameID uuid.UUID) error {
+	if _, err := s.db.GetRunnerRecipeForGame(ctx, pgtype.UUID{Bytes: gameID, Valid: true}); err == nil {
+		return nil
+	}
 	profile := map[string]any{"runner": "store_client", "storeClient": "ubisoft"}
-	blob, _ := json.Marshal(profile)
-	existing, err := s.db.GetRunnerRecipeForGame(ctx, pgtype.UUID{Bytes: gameID, Valid: true})
-	if err == nil {
-		_, _ = s.db.UpdateRunnerRecipe(ctx, db.UpdateRunnerRecipeParams{
-			ID:            existing.ID,
-			Profile:       blob,
-			Source:        "ubisoft",
-			Compatibility: existing.Compatibility,
-		})
-	} else {
-		_, _ = s.db.CreateRunnerRecipe(ctx, db.CreateRunnerRecipeParams{
-			ID:            pgtype.UUID{Bytes: uuid.New(), Valid: true},
-			GameID:        pgtype.UUID{Bytes: gameID, Valid: true},
-			Profile:       blob,
-			Source:        "ubisoft",
-			Compatibility: "untested",
-		})
+	blob, err := json.Marshal(profile)
+	if err != nil {
+		return err
 	}
-	_ = sess
-	c.Redirect(http.StatusFound, "/dashboard/games/"+gameID.String()+"?flash=registered")
+	_, err = s.db.CreateRunnerRecipe(ctx, db.CreateRunnerRecipeParams{
+		ID:            pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		GameID:        pgtype.UUID{Bytes: gameID, Valid: true},
+		Profile:       blob,
+		Source:        "ubisoft",
+		Compatibility: "untested",
+	})
+	return err
 }
 
 // ubisoftClient returns a usable Ubisoft client for the instance's newest active connection.

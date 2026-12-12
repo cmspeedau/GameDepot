@@ -3,12 +3,13 @@
 {{else if not .Games}}
 <p class="text-sm text-zinc-500">No owned games found for this account.</p>
 {{else}}
-<p class="text-sm text-zinc-400 mb-3">{{len .Games}} owned title(s). Registering one creates a
-  <span class="font-mono text-zinc-300">store_client</span> game: it appears in the catalog and in
-  your library, and it downloads no files — Ubisoft acquisition was descoped from v1 (ADR-0012).
-  Ubisoft Connect owns those installs, so starting a registered title from GameDepot is refused
-  today and lands in Version 2. There is nothing to force here, which is why this list has no
-  force checkbox.</p>
+<p class="text-sm text-zinc-400 mb-3">{{len .Games}} owned title(s). Ingesting one acquires its
+  files into the depot over Ubisoft's demux route, exactly like a GOG or Epic build, and publishes
+  a release. Launching stays a handoff: the game keeps a
+  <span class="font-mono text-zinc-300">store_client</span> recipe because its DRM expects Ubisoft
+  Connect to start it (ADR-0012), so GameDepot holds the content while Connect owns the session.
+  The recipe is only written when the game has none, so a prefix you configured by hand survives
+  an ingest.</p>
 {{template "store_refresh" .}}
 <table class="w-full text-sm">
   <thead><tr class="text-left text-zinc-400"><th class="py-2">Title</th><th>Platform</th><th>Product</th><th></th></tr></thead>
@@ -34,7 +35,10 @@
               <option value="windows">windows</option>
             {{end}}
           </select>
-          <button class="rounded-lg bg-lime-600 text-zinc-950 px-3 py-1 text-xs font-medium shadow-sm transition hover:bg-lime-500">Register</button>
+          <label class="flex items-center gap-1 text-xs text-zinc-400" title="Download again even if this build is already published">
+            <input type="checkbox" name="force" value="1"> force
+          </label>
+          <button class="rounded-lg bg-lime-600 text-zinc-950 px-3 py-1 text-xs font-medium shadow-sm transition hover:bg-lime-500">Ingest</button>
         </form>
       </td>
     </tr>

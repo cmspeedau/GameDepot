@@ -305,6 +305,43 @@ func TestStoresPageShowsTheCodeFormOnlyWhenPending(t *testing.T) {
 	}
 }
 
+// TestUbisoftFragmentOffersRealIngest pins the copy to the behaviour. The fragment used to
+// say "downloads no files" and label the button Register; the handler now acquires over the
+// demux route, so a page still claiming otherwise would talk operators out of a working
+// feature — and the absent force box was justified by a sentence that is no longer true.
+func TestUbisoftFragmentOffersRealIngest(t *testing.T) {
+	s := New(testConfig(), nil)
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, "stores_ubisoft.html", gin.H{
+		"Games": []store.Game{
+			{ID: "space-1", Title: "Rayman Legends"},
+			{ID: "space-2", Title: "Some Other Game", Platforms: []string{"windows", "linux"}},
+		},
+		"CSRF": "tok",
+	}); err != nil {
+		t.Fatalf("stores_ubisoft.html: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Rayman Legends", "Ingest", `name="force"`,
+		`action="/dashboard/stores/ubisoft/ingest"`,
+		"store_client",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("ubisoft fragment missing %q", want)
+		}
+	}
+	for _, gone := range []string{"downloads no files", ">Register<", "descoped from v1"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("ubisoft fragment still says %q, which the handler no longer does", gone)
+		}
+	}
+	// A title with no platform data still offers windows, the handler's default.
+	if !strings.Contains(out, `<option value="windows">windows</option>`) {
+		t.Error("a title with no platforms should default the select to windows")
+	}
+}
+
 func TestEpicLibraryFragmentRenders(t *testing.T) {
 	s := New(testConfig(), nil)
 	var buf bytes.Buffer
