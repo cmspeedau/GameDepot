@@ -209,6 +209,50 @@ func TestSliceCdnPathCandidatesLeadWithComputed(t *testing.T) {
 	}
 }
 
+// TestSliceCdnPathCandidatesAcceptsAFullPath covers how the plan actually stores slices: as
+// slices_v3/<dir>/<HASH>, not as a bare hash. Deriving a directory from that string reads
+// "SL" as hex — which either errors or walks candidates built from the wrong key, while
+// looking like a legitimate retry sequence. The predecessor strips the final segment back
+// off first for the same reason.
+func TestSliceCdnPathCandidatesAcceptsAFullPath(t *testing.T) {
+	hash := strings.Repeat("ab", 20)
+	bare, err := SliceCdnPathCandidates(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := SliceCdnPathCandidates(bare[0])
+	if err != nil {
+		t.Fatalf("a planned path must be accepted, not just a bare hash: %v", err)
+	}
+	if len(full) != len(bare) {
+		t.Fatalf("path input gave %d candidates, hash input gave %d", len(full), len(bare))
+	}
+	for i := range bare {
+		if full[i] != bare[i] {
+			t.Fatalf("candidate %d differs: %q vs %q", i, full[i], bare[i])
+		}
+	}
+}
+
+// TestManifestCdnPathShape is the fix for the first live Ubisoft ingest, which minted the
+// bare manifest hash and got a well-formed signed URL that the CDN answered 404 for. The
+// service mints for any string it is handed, so the wrong shape never looks like a bad
+// request — only as a missing object.
+func TestManifestCdnPathShape(t *testing.T) {
+	const sha = "1A71790F725E242CE44951ADD487F2C0E139802D"
+	if got := ManifestCdnPath(sha); got != "manifests/"+sha+".manifest" {
+		t.Errorf("manifest path = %q", got)
+	}
+	// Case and stray whitespace are normalised the way the ownership rows arrive.
+	if got := ManifestCdnPath(" 1a71790f725e242ce44951add487f2c0e139802d "); got != "manifests/"+sha+".manifest" {
+		t.Errorf("normalised path = %q", got)
+	}
+	// The bare hash must not be what we ask for: that is the shape that 404s.
+	if strings.Contains(ManifestCdnPath(sha), "slices_v3") || ManifestCdnPath(sha) == sha {
+		t.Error("manifest path must be manifests/<hash>.manifest")
+	}
+}
+
 // ---------- plan building ----------
 
 func planFixture(chunks []*downloadpb.Chunk) *downloadpb.Manifest {

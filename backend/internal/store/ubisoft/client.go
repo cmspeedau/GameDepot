@@ -491,14 +491,31 @@ func (c *Client) Acquire(ctx context.Context, productID string, opts store.Acqui
 		return store.Result{}, err
 	}
 
-	// fetch manifest
-	manifestURLs, err := session.MintUrls(ctx, []string{game.LatestManifest})
-	if err != nil {
-		return store.Result{}, err
+	// Fetch the install manifest. Two things the predecessor did that this port had not:
+	// the path must be manifests/<hash>.manifest rather than the bare hash (the service
+	// mints a URL for any string, so the wrong shape returns a valid-looking URL that the
+	// CDN 404s), and the whole acquisition is gated on this one object, so a stall gets one
+	// retry with a freshly minted URL rather than aborting before a byte is downloaded.
+	manifestPath := ManifestCdnPath(game.LatestManifest)
+	var manifestBytes []byte
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		manifestURLs, err := session.MintUrls(ctx, []string{manifestPath})
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		manifestBytes, err = fetchUbisoftAny(ctx, c.http, manifestURLs[0])
+		if err == nil {
+			lastErr = nil
+			break
+		}
+		lastErr = err
+		slog.WarnContext(ctx, "ubisoft manifest fetch failed, re-minting once",
+			"attempt", attempt+1, "err", err)
 	}
-	manifestBytes, err := fetchUbisoftAny(ctx, c.http, manifestURLs[0])
-	if err != nil {
-		return store.Result{}, err
+	if lastErr != nil {
+		return store.Result{}, lastErr
 	}
 	m, err := ParseManifest(manifestBytes)
 	if err != nil {

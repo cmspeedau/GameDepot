@@ -107,6 +107,18 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
+// ManifestCdnPath is the CDN path the download service mints for an install manifest.
+//
+// The bare hash is NOT a valid path: asking for it returns a well-formed signed URL under
+// uplaypc/downloads/<platform>/<hash> that the CDN answers 404 for, measured live on
+// 2026-12-12 — the service mints for any string it is given, so the mistake surfaces as a
+// missing object rather than a rejected request. The launcher asks for the object under
+// manifests/ with a .manifest suffix, which is what the predecessor's fetchManifestBytes
+// used.
+func ManifestCdnPath(manifestSha1Upper string) string {
+	return fmt.Sprintf("manifests/%s.manifest", strings.ToUpper(strings.TrimSpace(manifestSha1Upper)))
+}
+
 // SliceCdnPath is the CDN-relative path for one slice.
 func SliceCdnPath(hashHexUpper string) (string, error) {
 	dir, err := FileHashToPathChar(hashHexUpper)
@@ -122,8 +134,17 @@ func SliceCdnPath(hashHexUpper string) (string, error) {
 // The derivation is not published anywhere, so a title that turns out to use a different
 // rule would otherwise fail outright: the streamer mints URLs for the remaining
 // candidates rather than abandoning the ingest.
-func SliceCdnPathCandidates(hashHexUpper string) ([]string, error) {
-	hash := strings.ToUpper(hashHexUpper)
+//
+// It accepts either a bare SHA-1 or a full slices_v3/<dir>/<HASH> path, because the plan
+// stores the latter. Deriving a directory from a path reads the literal "SL" of "slices_v3"
+// as hex, which produced a candidate list from the wrong letter — or an error — while
+// looking like a valid retry sequence. The predecessor strips the final segment back off
+// first for exactly this reason.
+func SliceCdnPathCandidates(hashOrPath string) ([]string, error) {
+	hash := strings.ToUpper(strings.TrimSpace(hashOrPath))
+	if i := strings.LastIndex(hash, "/"); i >= 0 {
+		hash = hash[i+1:]
+	}
 	computed, err := SliceCdnPath(hash)
 	if err != nil {
 		return nil, err
