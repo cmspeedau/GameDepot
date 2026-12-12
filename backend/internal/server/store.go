@@ -391,6 +391,15 @@ func (s *Server) handleUbisoftLibrary(c *gin.Context) {
 		return
 	}
 	games, fetchedAt, fromCache, err := s.resolveStoreLibrary(c, "ubisoft", textOr(conn.AccountID), client.Library)
+	if errors.Is(err, store.ErrReauth) {
+		// The row's expiry is assumed, so a dead access ticket can arrive while the connection
+		// still reads valid. Renew from the remember-me ticket — it needs no password — and try
+		// once before telling the operator to sign in again.
+		if fresh, _, ok := s.ubisoftClientForce(c.Request.Context(), true); ok {
+			client = fresh
+			games, fetchedAt, fromCache, err = s.resolveStoreLibrary(c, "ubisoft", textOr(conn.AccountID), client.Library)
+		}
+	}
 	if err != nil {
 		msg := "Library fetch failed"
 		if errors.Is(err, store.ErrReauth) {
@@ -454,7 +463,9 @@ func (s *Server) handleUbisoftIngest(c *gin.Context) {
 		return
 	}
 
-	client, _, ok := s.ubisoftClient(c.Request.Context())
+	// Forced renewal: an ingest runs for tens of minutes and the demux socket authenticates with
+	// this ticket, so starting a long run on a credential that is already dead wastes it.
+	client, _, ok := s.ubisoftClientForce(c.Request.Context(), true)
 	if !ok {
 		c.Redirect(http.StatusFound, "/dashboard/stores?flash=no+ubisoft+connection")
 		return
@@ -533,39 +544,69 @@ func (s *Server) ensureUbisoftHandoff(ctx context.Context, gameID uuid.UUID) err
 	return err
 }
 
-// ubisoftClient returns a usable Ubisoft client for the instance's newest active connection.
+// ubisoftClient returns a usable Ubisoft client for the instance's newest active connection,
+// renewing only when the stored expiry says the session is close to its end.
 func (s *Server) ubisoftClient(ctx context.Context) (*ubisoft.Client, db.StoreConnection, bool) {
+	return s.ubisoftClientForce(ctx, false)
+}
+
+// ubisoftClientForce renews through the remember-me ticket regardless of the stored expiry when
+// force is set.
+//
+// This exists because the row's expiry is assumed rather than parsed — ubisoftTokens writes a
+// flat 24 h — while Ubisoft's access ticket dies well inside that. Measured 2026-12-12: the same
+// connection fetched the owned list at 10:18 and was answered "Ticket is expired." at 11:21, so
+// renewIfExpiring's ten-minute window could not fire and the long-lived remember-me ticket, which
+// needs no password, sat unused while the page reported a dead account.
+func (s *Server) ubisoftClientForce(ctx context.Context, force bool) (*ubisoft.Client, db.StoreConnection, bool) {
 	sess, ok := s.providerSession(ctx, "ubisoft")
 	if !ok {
 		return nil, db.StoreConnection{}, false
 	}
 	cfg := ubisoft.DefaultConfig()
-	client := ubisoft.NewClient(cfg, ubisoft.Tokens{Ticket: sess.Access, RememberMeTicket: sess.Refresh})
-	// Ubisoft sessions live about a day, and the connection is stored with that expiry.
-	// GOG and Epic both renew here; Ubisoft did not, so a connection that had worked once
-	// became a permanent "needs sign-in" the next day even though the long-lived
-	// remember-me ticket needed no password at all.
-	if tokens, abort, renewed := s.renewIfExpiring(ctx, sess, func(ctx context.Context) (renewedTokens, error) {
-		// The remember-me ticket first: an expired access ticket cannot renew itself, which
-		// is the whole reason the ticket route exists. Falling back to the ticket covers a
-		// connection stored before a remember-me value was captured.
-		if sess.Refresh != "" {
-			fresh, err := ubisoft.LoginUbisoftWithRememberTicket(ctx, cfg, sess.Refresh)
-			if err == nil {
-				return ubisoftTokens(fresh, nil)
-			}
-			if !errors.Is(err, store.ErrReauth) {
-				return renewedTokens{}, err
-			}
+	if force && sess.Refresh != "" {
+		tokens, err := s.renewUbisoft(ctx, cfg, sess)
+		if err == nil {
+			s.persistRenewedTokens(ctx, sess.Conn, tokens)
+			return ubisoft.NewClient(cfg, ubisoft.Tokens{Ticket: tokens.Access, RememberMeTicket: tokens.Refresh}), sess.Conn, true
 		}
-		fresh, err := ubisoft.RefreshUbisoftSession(ctx, cfg, sess.Access)
-		return ubisoftTokens(fresh, err)
+		slog.WarnContext(ctx, "ubisoft forced renewal failed", "err", err)
+		if errors.Is(err, store.ErrReauth) {
+			s.markStoreConnectionError(ctx, "ubisoft")
+			return nil, db.StoreConnection{}, false
+		}
+		// Transient: keep the stored ticket and let the call itself fail visibly rather than
+		// turning a rate limit into a dead connection.
+	}
+	client := ubisoft.NewClient(cfg, ubisoft.Tokens{Ticket: sess.Access, RememberMeTicket: sess.Refresh})
+	// GOG and Epic both renew here; Ubisoft did not, so a connection that had worked once
+	// became a permanent "needs sign-in" the next day even though the long-lived remember-me
+	// ticket needed no password at all.
+	if tokens, abort, renewed := s.renewIfExpiring(ctx, sess, func(ctx context.Context) (renewedTokens, error) {
+		return s.renewUbisoft(ctx, cfg, sess)
 	}); abort {
 		return nil, db.StoreConnection{}, false
 	} else if renewed {
 		client = ubisoft.NewClient(cfg, ubisoft.Tokens{Ticket: tokens.Access, RememberMeTicket: tokens.Refresh})
 	}
 	return client, sess.Conn, true
+}
+
+// renewUbisoft mints a fresh access ticket. The remember-me ticket comes first because an expired
+// access ticket cannot renew itself, which is the whole reason the ticket route exists; falling
+// back to the access ticket covers a connection stored before a remember-me value was captured.
+func (s *Server) renewUbisoft(ctx context.Context, cfg ubisoft.Config, sess session) (renewedTokens, error) {
+	if sess.Refresh != "" {
+		fresh, err := ubisoft.LoginUbisoftWithRememberTicket(ctx, cfg, sess.Refresh)
+		if err == nil {
+			return ubisoftTokens(fresh, nil)
+		}
+		if !errors.Is(err, store.ErrReauth) {
+			return renewedTokens{}, err
+		}
+	}
+	fresh, err := ubisoft.RefreshUbisoftSession(ctx, cfg, sess.Access)
+	return ubisoftTokens(fresh, err)
 }
 
 // ubisoftTokens maps a renewed session onto the rotation the connection row stores. The
@@ -600,7 +641,10 @@ func (s *Server) providerClient(ctx context.Context, provider string) (store.Pro
 		}
 		return c, conn, true
 	case "ubisoft":
-		c, conn, ok := s.ubisoftClient(ctx)
+		// Forced: this feeds the unattended update check, where a ticket that expired inside
+		// its nominal day would otherwise be counted as a dead connection until somebody
+		// opened the page. One login call per pass is nothing against a six-hour interval.
+		c, conn, ok := s.ubisoftClientForce(ctx, true)
 		if !ok {
 			return nil, db.StoreConnection{}, false
 		}
@@ -960,24 +1004,31 @@ func (s *Server) renewIfExpiring(ctx context.Context, sess session, renew func(c
 		}
 		return renewedTokens{}, false, false
 	}
+	s.persistRenewedTokens(ctx, sess.Conn, tokens)
+	return tokens, false, true
+}
+
+// persistRenewedTokens seals a rotated pair onto the connection row and advances its expiry.
+// Providers rotate refresh tokens on use, so a dropped rotation breaks the account the next time
+// it needs to renew.
+func (s *Server) persistRenewedTokens(ctx context.Context, conn db.StoreConnection, tokens renewedTokens) {
 	sealed, err := s.secrets.Seal(tokens.Access)
 	if err != nil {
 		slog.WarnContext(ctx, "rotated token could not be sealed", "err", err)
-		return tokens, false, true
+		return
 	}
 	sealedRefresh := ""
 	if tokens.Refresh != "" {
 		sealedRefresh, _ = s.secrets.Seal(tokens.Refresh)
 	}
 	if err := s.db.UpdateStoreConnectionToken(ctx, db.UpdateStoreConnectionTokenParams{
-		ID:           sess.Conn.ID,
+		ID:           conn.ID,
 		AccessToken:  sealed,
 		RefreshToken: pgtype.Text{String: sealedRefresh, Valid: sealedRefresh != ""},
 		ExpiresAt:    pgtype.Timestamptz{Time: time.Now().Add(tokens.ExpiresIn), Valid: tokens.ExpiresIn > 0},
 	}); err != nil {
-		slog.WarnContext(ctx, "rotated token not saved", "provider", sess.Conn.Provider, "err", err)
+		slog.WarnContext(ctx, "rotated token not saved", "provider", conn.Provider, "err", err)
 	}
-	return tokens, false, true
 }
 
 // gogClient returns a usable GOG client for the instance's newest active connection.

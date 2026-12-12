@@ -200,6 +200,48 @@ func TestGetUbisoftOwnedTitlesError(t *testing.T) {
 	}
 }
 
+// TestGetUbisoftOwnedTitlesMarksADeadTicket is what makes auto-renewal reachable at all. The
+// server can only renew from the remember-me ticket if a rejected ticket is distinguishable from
+// an outage, and the operator should not have to read Ubisoft's JSON to learn the difference.
+// Measured live 2026-12-12: the body below is the exact 401 a working account returned three
+// hours after its connection row was stamped with a 24 h expiry.
+func TestGetUbisoftOwnedTitlesMarksADeadTicket(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"errors":[{"message":"Ticket is expired.","extensions":{"http":{"status":401},"code":"INVALID_TICKET"}}]}`))
+	}))
+	defer srv.Close()
+	cfg := Config{GraphQLURL: srv.URL, Timeout: 5 * 1e9}
+	_, err := GetUbisoftOwnedTitles(context.Background(), cfg, "secret-ticket-value")
+	if !errors.Is(err, store.ErrReauth) {
+		t.Fatalf("err = %v, want it to wrap store.ErrReauth so the caller renews", err)
+	}
+	if !strings.Contains(err.Error(), "Ticket is expired") {
+		t.Errorf("error %q lost the reason Ubisoft gave", err)
+	}
+	if strings.Contains(err.Error(), "secret-ticket-value") {
+		t.Errorf("error %q echoes the ticket value", err)
+	}
+}
+
+// TestGetUbisoftOwnedTitlesOutageIsNotReauth keeps a 500 from being read as a dead credential:
+// flagging on a transient failure marks a good account as needing a password.
+func TestGetUbisoftOwnedTitlesOutageIsNotReauth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte("upstream outage"))
+	}))
+	defer srv.Close()
+	cfg := Config{GraphQLURL: srv.URL, Timeout: 5 * 1e9}
+	_, err := GetUbisoftOwnedTitles(context.Background(), cfg, "tkt")
+	if err == nil {
+		t.Fatal("a 500 must be an error")
+	}
+	if errors.Is(err, store.ErrReauth) {
+		t.Errorf("a 500 was reported as a rejected credential: %v", err)
+	}
+}
+
 func TestClientLibrary(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

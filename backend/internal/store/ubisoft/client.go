@@ -396,7 +396,17 @@ func GetUbisoftOwnedTitles(ctx context.Context, cfg Config, ticket string) ([]Ub
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, fmt.Errorf("ubisoft: owned titles failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		// Excerpted rather than quoted whole: a 401 page can be large, and one line already
+		// carries the reason Ubisoft gives.
+		excerpt := errorExcerpt(b)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			// A rejected ticket is a dead credential, not a transient failure. Without the
+			// marker the caller cannot tell "renew from the remember-me ticket" from "back off",
+			// and a working account reads as needing a password.
+			return nil, fmt.Errorf("ubisoft: owned titles failed (%d): %s: %w",
+				resp.StatusCode, excerpt, store.ErrReauth)
+		}
+		return nil, fmt.Errorf("ubisoft: owned titles failed (%d): %s", resp.StatusCode, excerpt)
 	}
 	var payload struct {
 		Data struct {
