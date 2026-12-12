@@ -49,15 +49,21 @@ type connState struct {
 
 // DemuxClient wraps a DemuxSocket with authentication, service connections and
 // request/response matching.
+//
+// connState is held by pointer: a map value is a copy, and `conn.nextID++` on a copy never
+// reaches the map, so every service request on a connection carried request id 1. Matching is
+// by id, so a response that arrives after its own request timed out is delivered to whichever
+// request is pending next — the URLs for one slice handed to another. A content hash catches
+// that per slice, but it turns one slow mint into a desynchronised connection.
 type DemuxClient struct {
 	socket      *DemuxSocket
-	connections map[int]connState
+	connections map[int]*connState
 	mu          sync.Mutex
 }
 
 // NewDemuxClient constructs an unconnected client.
 func NewDemuxClient() *DemuxClient {
-	return &DemuxClient{connections: make(map[int]connState)}
+	return &DemuxClient{connections: make(map[int]*connState)}
 }
 
 // Connect opens the socket and authenticates with a Ubi_v1 ticket.
@@ -124,7 +130,7 @@ func (c *DemuxClient) OpenConnection(ctx context.Context, name DemuxServiceName,
 	}
 	cid := int(opened.GetConnectionId())
 	c.mu.Lock()
-	c.connections[cid] = connState{
+	c.connections[cid] = &connState{
 		downstreamFactory: downstreamFactory,
 		nextID:            1,
 		pending:           make(map[uint32]chan proto.Message),
@@ -132,6 +138,19 @@ func (c *DemuxClient) OpenConnection(ctx context.Context, name DemuxServiceName,
 	}
 	c.mu.Unlock()
 	return cid, nil
+}
+
+// takeRequest reserves the next request id and the channel its reply is delivered on.
+//
+// The id must advance across calls: the response matcher looks requests up by id, so an id that
+// repeats lets a late reply to an abandoned request satisfy the request that came after it —
+// which hands one slice the download URLs of another.
+func (cs *connState) takeRequest() (uint32, chan proto.Message) {
+	id := cs.nextID
+	cs.nextID++
+	ch := make(chan proto.Message, 1)
+	cs.pending[id] = ch
+	return id, ch
 }
 
 // ServiceRequest sends one service request inside a connection and awaits its response.
@@ -142,10 +161,7 @@ func (c *DemuxClient) ServiceRequest(ctx context.Context, connID int, upstream p
 		c.mu.Unlock()
 		return nil, fmt.Errorf("ubisoft: demux connection %d is not open", connID)
 	}
-	reqID := conn.nextID
-	conn.nextID++
-	ch := make(chan proto.Message, 1)
-	conn.pending[reqID] = ch
+	reqID, ch := conn.takeRequest()
 	c.mu.Unlock()
 
 	// stamp request id (and session id for ownership) on the inner request
